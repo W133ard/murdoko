@@ -1,0 +1,582 @@
+/* Grid scanner. Pure JavaScript, no libraries, no network: everything runs on the device.
+ *
+ * Pipeline
+ *   1. Find dark lines, take the enclosed patches between them as candidate cells.
+ *   2. Join cells of similar size into a lattice (row/column numbers for each patch).
+ *   3. Fit a smooth curved surface through the lattice, so bowed pages are handled.
+ *   4. Snap that surface to the printed lines, then work out the outer edge.
+ *   5. Read each cell (blocked / open / outside) and each heavy border.
+ */
+(function (root) {
+  'use strict';
+
+  function grayOf(img) {
+    var n = img.width * img.height, d = img.data, g = new Uint8Array(n);
+    for (var i = 0, j = 0; i < n; i++, j += 4) g[i] = (d[j] * 77 + d[j + 1] * 150 + d[j + 2] * 29) >> 8;
+    return g;
+  }
+
+  // Sliding-window max or min, one axis at a time.
+  function slide(src, w, h, r, horizontal, wantMax) {
+    var out = new Uint8Array(src.length), len = horizontal ? w : h, lines = horizontal ? h : w;
+    var step = horizontal ? 1 : w, q = new Int32Array(len + 1);
+    for (var l = 0; l < lines; l++) {
+      var base = horizontal ? l * w : l, head = 0, tail = 0;
+      for (var i = 0; i < len + r; i++) {
+        if (i < len) {
+          var v = src[base + i * step];
+          while (tail > head) {
+            var b = src[base + q[tail - 1] * step];
+            if (wantMax ? b <= v : b >= v) tail--; else break;
+          }
+          q[tail++] = i;
+        }
+        var c = i - r;
+        if (c >= 0) {
+          while (q[head] < c - r) head++;
+          out[base + c * step] = src[base + q[head] * step];
+        }
+      }
+    }
+    return out;
+  }
+
+  function soften(g, w, h) { // 3x3 average, tames grain in dim photos
+    var o = new Uint8Array(g);
+    for (var y = 1; y < h - 1; y++) for (var x = 1, p = y * w + 1; x < w - 1; x++, p++) {
+      o[p] = (g[p - w - 1] + g[p - w] + g[p - w + 1] + g[p - 1] + g[p] + g[p + 1] + g[p + w - 1] + g[p + w] + g[p + w + 1]) / 9;
+    }
+    return o;
+  }
+  // Closing minus image: bright where there is a thin dark line.
+  function lineMask(g, w, h, r, rel) {
+    var c = slide(slide(g, w, h, r, true, true), w, h, r, false, true);
+    c = slide(slide(c, w, h, r, true, false), w, h, r, false, false);
+    var m = new Uint8Array(g.length);
+    for (var i = 0; i < g.length; i++) m[i] = (c[i] - g[i]) > Math.max(5, c[i] * rel) ? 1 : 0;
+    return m;
+  }
+
+  function patches(mask, w, h, minS, maxS) {
+    var seen = new Uint8Array(mask), stack = new Int32Array(w * h), out = [];
+    for (var s = 0; s < seen.length; s++) {
+      if (seen[s]) continue;
+      var sp = 0, n = 0, sx = 0, sy = 0, x0 = w, x1 = 0, y0 = h, y1 = 0;
+      stack[sp++] = s; seen[s] = 1;
+      while (sp) {
+        var p = stack[--sp], x = p % w, y = (p / w) | 0;
+        n++; sx += x; sy += y;
+        if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
+        if (x > 0 && !seen[p - 1]) { seen[p - 1] = 1; stack[sp++] = p - 1; }
+        if (x < w - 1 && !seen[p + 1]) { seen[p + 1] = 1; stack[sp++] = p + 1; }
+        if (y > 0 && !seen[p - w]) { seen[p - w] = 1; stack[sp++] = p - w; }
+        if (y < h - 1 && !seen[p + w]) { seen[p + w] = 1; stack[sp++] = p + w; }
+      }
+      var bw = x1 - x0 + 1, bh = y1 - y0 + 1;
+      if (bw < minS || bh < minS || bw > maxS || bh > maxS) continue;
+      if (bw / bh > 1.7 || bh / bw > 1.7 || n / (bw * bh) < 0.6) continue;
+      out.push({ x: (x0 + x1) / 2, y: (y0 + y1) / 2, w: bw, h: bh, used: false });
+    }
+    return out;
+  }
+
+  function growLattice(seed, cells, cellIndex) {
+    var pad = 3, map = {}, list = [], queue = [];
+    var first = { i: 0, j: 0, c: seed, ex: [seed.w + pad, 0], ey: [0, seed.h + pad] };
+    map['0,0'] = first; list.push(first); queue.push(first);
+    var taken = new Set([seed]);
+    var dirs = [[1, 0], [-1, 0], [0, 1], [0, -1], [2, 0], [-2, 0], [0, 2], [0, -2]];
+    while (queue.length) {
+      var a = queue.shift();
+      for (var d = 0; d < dirs.length; d++) {
+        var di = dirs[d][0], dj = dirs[d][1], key = (a.i + di) + ',' + (a.j + dj);
+        if (map[key]) continue;
+        var px = a.c.x + a.ex[0] * di + a.ey[0] * dj, py = a.c.y + a.ex[1] * di + a.ey[1] * dj;
+        var pw = Math.hypot(a.ex[0], a.ex[1]), ph = Math.hypot(a.ey[0], a.ey[1]);
+        var far = Math.abs(di) + Math.abs(dj) > 1;
+        var best = null, bd = (far ? 0.2 : 0.24) * Math.min(pw, ph);
+        var near = cellIndex(px, py, bd);
+        for (var k = 0; k < near.length; k++) {
+          var c = near[k];
+          if (taken.has(c) || c.used) continue;
+          if (c.w < pw * 0.6 || c.w > pw * 1.25 || c.h < ph * 0.6 || c.h > ph * 1.25) continue;
+          var q = Math.hypot(c.x - px, c.y - py);
+          if (q < bd) { bd = q; best = c; }
+        }
+        if (!best) continue;
+        var ex = a.ex.slice(), ey = a.ey.slice(), s = di || dj, vx = (best.x - a.c.x) / s, vy = (best.y - a.c.y) / s, m = 0.35;
+        if (di) { ex = [ex[0] * (1 - m) + vx * m, ex[1] * (1 - m) + vy * m]; }
+        else { ey = [ey[0] * (1 - m) + vx * m, ey[1] * (1 - m) + vy * m]; }
+        var node = { i: a.i + di, j: a.j + dj, c: best, ex: ex, ey: ey };
+        map[key] = node; taken.add(best); list.push(node); queue.push(node);
+      }
+    }
+    return list;
+  }
+
+  // ---- smooth surface: grid position (u,v) -> photo position (x,y) ----
+  function terms(u, v, deg) {
+    var t = [1, u, v, u * v];
+    if (deg >= 2) t.push(u * u, v * v);
+    if (deg >= 3) t.push(u * u * v, u * v * v, u * u * u, v * v * v);
+    return t;
+  }
+  function solve(A, b) {
+    var n = b.length, i, j, k;
+    for (i = 0; i < n; i++) {
+      var p = i;
+      for (j = i + 1; j < n; j++) if (Math.abs(A[j][i]) > Math.abs(A[p][i])) p = j;
+      var t = A[i]; A[i] = A[p]; A[p] = t; t = b[i]; b[i] = b[p]; b[p] = t;
+      var d = A[i][i] || 1e-12;
+      for (j = i + 1; j < n; j++) {
+        var f = A[j][i] / d;
+        if (!f) continue;
+        for (k = i; k < n; k++) A[j][k] -= f * A[i][k];
+        b[j] -= f * b[i];
+      }
+    }
+    var x = new Array(n);
+    for (i = n - 1; i >= 0; i--) {
+      var s = b[i];
+      for (k = i + 1; k < n; k++) s -= A[i][k] * x[k];
+      x[i] = s / (A[i][i] || 1e-12);
+    }
+    return x;
+  }
+  // Each observation constrains the point along direction (nx,ny) only, or both axes when nx is undefined.
+  function fitSurface(obs, frame, deg, scale) {
+    var m = terms(0, 0, deg).length, size = 2 * m, coef = null;
+    for (var round = 0; round < 5; round++) {
+      var A = [], b = new Array(size).fill(0), i, j;
+      for (i = 0; i < size; i++) A.push(new Array(size).fill(0));
+      for (var o = 0; o < obs.length; o++) {
+        var ob = obs[o], t = terms((ob.u - frame.cu) / frame.s, (ob.v - frame.cv) / frame.s, deg);
+        var dirs = ob.nx === undefined ? [[1, 0], [0, 1]] : [[ob.nx, ob.ny]];
+        for (var d = 0; d < dirs.length; d++) {
+          var row = new Array(size), y = dirs[d][0] * ob.x + dirs[d][1] * ob.y, w = ob.w || 1;
+          for (i = 0; i < m; i++) { row[i] = dirs[d][0] * t[i]; row[i + m] = dirs[d][1] * t[i]; }
+          if (coef) {
+            var r = -y;
+            for (i = 0; i < size; i++) r += row[i] * coef[i];
+            r /= scale; w *= 1 / (1 + r * r * r * r);
+          }
+          for (i = 0; i < size; i++) {
+            if (!row[i]) continue;
+            b[i] += w * row[i] * y;
+            for (j = 0; j < size; j++) A[i][j] += w * row[i] * row[j];
+          }
+        }
+      }
+      for (i = 0; i < size; i++) A[i][i] += 1e-6 * obs.length;
+      
+      coef = solve(A, b);
+    }
+    return { coef: coef, deg: deg, frame: frame };
+  }
+  function at(S, u, v) {
+    var t = terms((u - S.frame.cu) / S.frame.s, (v - S.frame.cv) / S.frame.s, S.deg), m = t.length, x = 0, y = 0;
+    for (var i = 0; i < m; i++) { x += S.coef[i] * t[i]; y += S.coef[i + m] * t[i]; }
+    return [x, y];
+  }
+  function frameFor(u0, v0, u1, v1) {
+    return { cu: (u0 + u1) / 2, cv: (v0 + v1) / 2, s: Math.max(u1 - u0, v1 - v0) / 2 || 1 };
+  }
+
+  function sampler(g, w, h) {
+    return function (x, y) {
+      if (x < 0) x = 0; if (y < 0) y = 0; if (x > w - 1.01) x = w - 1.01; if (y > h - 1.01) y = h - 1.01;
+      var ix = x | 0, iy = y | 0, fx = x - ix, fy = y - iy, p = iy * w + ix;
+      return (g[p] * (1 - fx) + g[p + 1] * fx) * (1 - fy) + (g[p + w] * (1 - fx) + g[p + w + 1] * fx) * fy;
+    };
+  }
+
+  /* Look across one cell edge. Returns where the line sits, how dark it is relative to its
+     surroundings, how wide it is, and what share of the edge actually has a line. */
+  function probeEdge(px, S, u0, v0, u1, v1, reach) {
+    var a = at(S, u0, v0), b = at(S, u1, v1), dx = b[0] - a[0], dy = b[1] - a[1], L = Math.hypot(dx, dy) || 1;
+    var nx = -dy / L, ny = dx / L, K = 13, R = Math.max(3, reach * L), n = Math.ceil(R * 2) * 2 + 1;
+    var hits = [], hit = 0, dark = [], avg = [], up = 0, down = 0;
+    for (var k = 0; k < K; k++) {
+      var f = 0.14 + 0.72 * k / (K - 1), c = at(S, u0 + (u1 - u0) * f, v0 + (v1 - v0) * f);
+      var prof = new Float32Array(n), i;
+      for (i = 0; i < n; i++) { var o = -R + 2 * R * i / (n - 1); prof[i] = px(c[0] + nx * o, c[1] + ny * o); }
+      var z = Math.max(1, n >> 2), l = 0, r = 0;
+      for (i = 0; i < z; i++) { l += prof[i]; r += prof[n - 1 - i]; }
+      if ((l - r) / Math.max(l, r, 1) > 0.06) up++; else if ((r - l) / Math.max(l, r, 1) > 0.06) down++;
+      var pre = new Float32Array(n), suf = new Float32Array(n);
+      pre[0] = prof[0]; suf[n - 1] = prof[n - 1];
+      for (i = 1; i < n; i++) pre[i] = Math.max(pre[i - 1], prof[i]);
+      for (i = n - 2; i >= 0; i--) suf[i] = Math.max(suf[i + 1], prof[i]);
+      var best = 0, bi = -1;
+      for (i = 0; i < n; i++) {
+        var ref = Math.min(pre[i], suf[i]), dep = (ref - prof[i]) / Math.max(30, ref);
+        var o2 = Math.abs(-1 + 2 * i / (n - 1)), sc = dep * (1 - 0.35 * o2);
+        if (sc > best) { best = sc; bi = i; }
+      }
+      if (bi < 0 || best < 0.035) { dark.push(0); continue; }
+      var ref2 = Math.min(pre[bi], suf[bi]), depth = ref2 - prof[bi], lo = bi, hi = bi;
+      while (lo > 0 && ref2 - prof[lo - 1] > depth * 0.5) lo--;
+      while (hi < n - 1 && ref2 - prof[hi + 1] > depth * 0.5) hi++;
+      hit++;
+      var mean = (pre[bi] + suf[bi]) / 2, sm = 0; for (i = lo; i <= hi; i++) sm += (mean - prof[i]) / mean;
+      avg.push(sm * (2 * R / (n - 1)) / L);
+      var off = -R + 2 * R * ((lo + hi) / 2) / (n - 1);
+      hits.push({ f: f, off: off, x: c[0] + nx * off, y: c[1] + ny * off });
+      dark.push(depth / ref2);
+    }
+    dark.sort(num);
+    return { hits: hits, share: hit / K, step: Math.max(up, down) / K, weight: median(avg), dark: dark[K >> 1], nx: nx, ny: ny };
+  }
+  function num(a, b) { return a - b; }
+  function median(a) { if (!a.length) return 0; var s = a.slice().sort(num); return s[s.length >> 1]; }
+
+  function snap(px, S, cols, rows, passes) {
+    for (var p = 0; p < passes.length; p++) {
+      var reach = passes[p].reach, obs = [], i, j;
+      var pitch = Math.hypot(at(S, cols / 2 + 0.5, rows / 2)[0] - at(S, cols / 2 - 0.5, rows / 2)[0],
+        at(S, cols / 2 + 0.5, rows / 2)[1] - at(S, cols / 2 - 0.5, rows / 2)[1]);
+      for (j = 0; j <= rows; j++) for (i = 0; i < cols; i++) take(i, j, i + 1, j);
+      for (i = 0; i <= cols; i++) for (j = 0; j < rows; j++) take(i, j, i, j + 1);
+      if (obs.length < 12) return S;
+      // A light pull towards the present shape keeps corners without lines sensible.
+      for (j = 0; j <= rows; j++) for (i = 0; i <= cols; i++) { var q = at(S, i, j); obs.push({ u: i, v: j, x: q[0], y: q[1], w: 0.05 }); }
+      var small = Math.max(cols, rows) <= 3;
+      S = fitSurface(obs, frameFor(0, 0, cols, rows), small ? 2 : passes[p].deg, Math.max(1.2, pitch * reach * 0.35));
+    }
+    function take(u0, v0, u1, v1) {
+      var e = probeEdge(px, S, u0, v0, u1, v1, reach);
+      if (e.share < 0.6 || !e.hits.length) return;
+      var m = median(e.hits.map(function (h) { return h.off; })), used = 0;
+      e.hits.forEach(function (h) { if (Math.abs(h.off - m) < 0.05 * pitch + 1) used++; });
+      if (used < 7) return;
+      e.hits.forEach(function (h) {
+        if (Math.abs(h.off - m) >= 0.05 * pitch + 1) return;
+        obs.push({ u: u0 + (u1 - u0) * h.f, v: v0 + (v1 - v0) * h.f, x: h.x, y: h.y, nx: e.nx, ny: e.ny, w: 0.3 });
+      });
+    }
+    return S;
+  }
+
+  function shift(S, du, dv, cols, rows) { // re-origin the surface
+    var obs = [];
+    for (var j = 0; j <= rows; j++) for (var i = 0; i <= cols; i++) { var p = at(S, i + du, j + dv); obs.push({ u: i, v: j, x: p[0], y: p[1] }); }
+    return fitSurface(obs, frameFor(0, 0, cols, rows), Math.min(S.deg, Math.min(cols, rows) >= 3 ? 3 : 2), 1e6);
+  }
+
+  // How much printed line supports an extra row/column outside `side` (0 left, 1 right, 2 top, 3 bottom).
+  function growthSupport(px, S, cols, rows, side) {
+    var n = side < 2 ? rows : cols, outer = 0, edge = 0, sep = 0, k;
+    var a0 = side % 2 ? (side < 2 ? cols : rows) : 0, a1 = side % 2 ? a0 + 1 : -1;
+    function seg(p, q, r, s2) { return isLine(probeEdge(px, S, p, q, r, s2, 0.2), S) ? 1 : 0; }
+    function rim(p, q, r, s2) { var e = probeEdge(px, S, p, q, r, s2, 0.2), l = isLine(e, S); if (l) outer++; if (l || e.step > 0.85) edge++; }
+    for (k = 0; k < n; k++) { if (side < 2) rim(a1, k, a1, k + 1); else rim(k, a1, k + 1, a1); }
+    for (k = 0; k <= n; k++) sep += side < 2 ? seg(Math.min(a0, a1), k, Math.max(a0, a1), k) : seg(k, Math.min(a0, a1), k, Math.max(a0, a1));
+    outer /= n; edge /= n; sep /= n + 1;
+    return (outer >= 0.35 && (outer + sep) / 2 >= 0.45) || (edge >= 0.6 && sep >= 0.6);
+  }
+  function isLine(e, S) {
+    if (e.share < 0.8) return false;
+    var m = median(e.hits.map(function (h) { return h.off; })), p = at(S, 1, 1), q = at(S, 0, 1), pitch = Math.hypot(p[0] - q[0], p[1] - q[1]);
+    return median(e.hits.map(function (h) { return Math.abs(h.off - m); })) < 0.025 * pitch + 0.6;
+  }
+
+  // ---- reading the cells ----
+  function readGrid(img, g, S, cols, rows) {
+    var w = img.width, h = img.height, px = sampler(g, w, h), d = img.data, i, j, k;
+    var cells = [], hE = [], vE = [];
+    for (j = 0; j <= rows; j++) { hE.push([]); for (i = 0; i < cols; i++) hE[j].push(probeEdge(px, S, i, j, i + 1, j, 0.13)); }
+    for (j = 0; j < rows; j++) { vE.push([]); for (i = 0; i <= cols; i++) vE[j].push(probeEdge(px, S, i, j, i, j + 1, 0.13)); }
+
+    for (j = 0; j < rows; j++) for (i = 0; i < cols; i++) {
+      var lum = [], sat = [], N = 13;
+      for (var a = 0; a < N; a++) for (var b = 0; b < N; b++) {
+        var p = at(S, i + 0.26 + 0.48 * a / (N - 1), j + 0.26 + 0.48 * b / (N - 1));
+        var x = Math.min(w - 1, Math.max(0, Math.round(p[0]))), y = Math.min(h - 1, Math.max(0, Math.round(p[1]))), q = (y * w + x) * 4;
+        lum.push(px(p[0], p[1]));
+        var mx = Math.max(d[q], d[q + 1], d[q + 2]), mn = Math.min(d[q], d[q + 1], d[q + 2]);
+        sat.push(mx ? (mx - mn) / mx : 0);
+      }
+      lum.sort(num); sat.sort(num);
+      var M = lum.length;
+      cells.push({ i: i, j: j, lum: lum[Math.floor(M * 0.7)], p90: lum[Math.floor(M * 0.9)], rough: (lum[Math.floor(M * 0.9)] - lum[Math.floor(M * 0.1)]) / Math.max(20, lum[M >> 1]), sat: sat[M >> 1], ring: ring(i, j) });
+    }
+
+    // Outer shape: start at the rim and walk inwards wherever no line stops us.
+    var out = new Uint8Array(cols * rows), queue = [];
+    function has(e) { return e.share >= 0.6 && e.dark > 0.04; }
+    for (j = 0; j < rows; j++) for (i = 0; i < cols; i++) {
+      if ((i === 0 && !has(vE[j][0])) || (i === cols - 1 && !has(vE[j][cols])) || (j === 0 && !has(hE[0][i])) || (j === rows - 1 && !has(hE[rows][i]))) {
+        if (!out[j * cols + i]) { out[j * cols + i] = 1; queue.push([i, j]); }
+      }
+    }
+    while (queue.length) {
+      var c = queue.pop(); i = c[0]; j = c[1];
+      [[i + 1, j, vE[j][i + 1]], [i - 1, j, vE[j][i]], [i, j + 1, hE[j + 1] && hE[j + 1][i]], [i, j - 1, hE[j][i]]].forEach(function (z) {
+        if (z[0] < 0 || z[1] < 0 || z[0] >= cols || z[1] >= rows || out[z[1] * cols + z[0]] || has(z[2])) return;
+        out[z[1] * cols + z[0]] = 1; queue.push([z[0], z[1]]);
+      });
+    }
+    var nOut = 0; for (k = 0; k < out.length; k++) nOut += out[k];
+    if (nOut > cols * rows * 0.35) out.fill(0); // implausible, leave it to the person
+
+    var inside = cells.filter(function (c, k) { return !out[k]; });
+    var rough = median(inside.map(function (c) { return c.rough; }));
+    var plain = inside.filter(function (c) { return c.rough < 0.1; }).length / inside.length;
+    var kind = plain > 0.7 ? 'notes' : 'picture';
+
+    var bright = median(inside.map(function (c) { return c.p90; }));
+    if (kind === 'picture') inside.forEach(function (c) {
+      var n = 0, N = 26;
+      for (var a = 0; a < N; a++) for (var b = 0; b < N; b++) {
+        var p = at(S, c.i + 0.12 + 0.76 * a / (N - 1), c.j + 0.12 + 0.76 * b / (N - 1));
+        if (px(p[0], p[1]) < bright * 0.5) n++;
+      }
+      c.darkness = n / N / N;
+    });
+
+    // Lighting falls off across the page, so compare each cell with a fitted 'plain paper' level.
+    var paper = paperLevel(inside, cols, rows);
+    cells.forEach(function (c) { c.ratio = c.lum / paper(c.i, c.j); });
+    var split = paper.split;
+    cells.forEach(function (c, k) {
+      if (out[k]) { c.state = 'outside'; c.sure = 1; return; }
+      if (kind === 'notes') {
+        c.state = c.ratio < split ? 'blocked' : c.ring ? 'object' : 'open';
+        c.sure = Math.min(1, Math.abs(c.ratio - split) / (0.6 * (1 - split)));
+      } else {
+        // Illustrated map: solid objects are mostly drawn dark. This is only a first guess.
+        c.state = c.darkness > 0.16 ? 'blocked' : 'open';
+        c.sure = Math.min(1, Math.abs(c.darkness - 0.16) / 0.08);
+      }
+    });
+    var walls = heavy(hE, vE, out, cols, rows, kind);
+    return { cells: cells, split: split, kind: kind, rough: rough, plain: plain, walls: walls };
+
+    function ring(ci, cj) { // rounded outline a little inside the cell: something you may stand on
+      var sides = 0;
+      [[0.13, 0], [0.87, 0], [0.13, 1], [0.87, 1]].forEach(function (s) {
+        var ok = 0;
+        for (var t = 0; t < 9; t++) {
+          var f = 0.34 + 0.32 * t / 8, lo = 255, l = 0, r = 0;
+          for (var o = -3; o <= 3; o++) {
+            var z = s[0] + o * 0.018, pt = s[1] ? at(S, ci + f, cj + z) : at(S, ci + z, cj + f); lo = Math.min(lo, px(pt[0], pt[1]));
+          }
+          var inn = s[0] < 0.5 ? 0.24 : 0.76, p1 = s[1] ? at(S, ci + f, cj + inn) : at(S, ci + inn, cj + f);
+          r = px(p1[0], p1[1]);
+          if ((r - lo) / Math.max(30, r) > 0.05) ok++;
+        }
+        if (ok >= 6) sides++;
+      });
+      return sides >= 3;
+    }
+  }
+
+  /* Splits cells into plain and shaded while modelling the light across the page.
+     brightness = smooth light level x (1 if plain, `tone` if shaded). Returns each cell's level. */
+  function paperLevel(cells, cols, rows) {
+    var T = cells.length >= 40 ? 10 : cells.length >= 20 ? 6 : 3, best = null;
+    function row(c) {
+      var u = 2 * (c.i + 0.5) / cols - 1, v = 2 * (c.j + 0.5) / rows - 1;
+      return [1, u, v, u * v, u * u, v * v, u * u * v, u * v * v, u * u * u, v * v * v].slice(0, T);
+    }
+    var R = cells.map(row), L = cells.map(function (c) { return Math.log(Math.max(5, c.lum)); });
+    var near = cells.map(function (c) {
+      var m = -9;
+      cells.forEach(function (o, k) { if (Math.abs(o.i - c.i) <= 1 && Math.abs(o.j - c.j) <= 1 && L[k] > m) m = L[k]; });
+      return m;
+    });
+    [0.8, 0.86, 0.91].forEach(function (start) {
+      var tone = Math.log(start), lab = L.map(function (l, k) { return l - near[k] < tone * 0.6 ? 1 : 0; }), f, res;
+      for (var it = 0; it < 12; it++) {
+        var A = [], b = new Array(T).fill(0), i, j;
+        for (i = 0; i < T; i++) { A.push(new Array(T).fill(0)); A[i][i] = i ? 0.003 * cells.length : 0; }
+        R.forEach(function (r, k) {
+          var w = res ? 1 / (1 + Math.pow(res[k] / 0.03, 2)) : 1;
+          for (i = 0; i < T; i++) { b[i] += w * r[i] * (L[k] - lab[k] * tone); for (j = 0; j < T; j++) A[i][j] += w * r[i] * r[j]; }
+        });
+        f = solve(A, b);
+        var d = L.map(function (l, k) { var s = 0; for (i = 0; i < T; i++) s += f[i] * R[k][i]; return l - s; });
+        lab = d.map(function (x) { return x < tone / 2 ? 1 : 0; });
+        var dark = d.filter(function (x, k) { return lab[k]; });
+        if (dark.length) tone = Math.max(Math.log(0.65), Math.min(Math.log(0.94), median(dark)));
+        res = d.map(function (x, k) { return Math.abs(x - lab[k] * tone); });
+      }
+      var cost = res.reduce(function (s, x) { return s + Math.min(x, 0.06); }, 0) / res.length / -tone;
+      if (!best || cost < best.cost) best = { f: f, tone: tone, cost: cost };
+    });
+    var level = function (i, j) { var r = row({ i: i, j: j }), s = 0; for (var k = 0; k < T; k++) s += best.f[k] * r[k]; return Math.max(5, Math.exp(s)); };
+    level.split = Math.exp(best.tone / 2); level.cost = best.cost;
+    return level;
+  }
+
+  // Heavy lines between areas. Splits line weights into two groups.
+  function heavy(hE, vE, out, cols, rows, kind) {
+    var H = [], V = [], all = [], i, j;
+    function o(i, j) { return i < 0 || j < 0 || i >= cols || j >= rows || out[j * cols + i]; }
+    for (j = 1; j < rows; j++) for (i = 0; i < cols; i++) if (!o(i, j) && !o(i, j - 1)) all.push(hE[j][i].weight);
+    for (j = 0; j < rows; j++) for (i = 1; i < cols; i++) if (!o(i, j) && !o(i - 1, j)) all.push(vE[j][i].weight);
+    // The rim is always heavy, so it sets the scale; then take the widest gap in a sensible range.
+    var rim = [];
+    for (i = 0; i < cols; i++) { rim.push(hE[0][i].weight, hE[rows][i].weight); }
+    for (j = 0; j < rows; j++) { rim.push(vE[j][0].weight, vE[j][cols].weight); }
+    rim = median(rim.filter(function (x) { return x > 0; }));
+    var s = all.sort(num), best = 0, cut = rim * 0.6;
+    for (var k = 1; k < s.length; k++) {
+      var mid = (s[k] + s[k - 1]) / 2;
+      if (mid > rim * 0.22 && mid < rim * 0.75 && (s[k] - s[k - 1]) / mid > best) { best = (s[k] - s[k - 1]) / mid; cut = mid; }
+    }
+    for (j = 0; j <= rows; j++) { H.push([]); for (i = 0; i < cols; i++) { var A = o(i, j), B = o(i, j - 1); H[j].push(A && B ? 0 : A !== B ? 1 : hE[j][i].weight > cut ? 1 : 0); } }
+    for (j = 0; j < rows; j++) { V.push([]); for (i = 0; i <= cols; i++) { var C = o(i, j), D = o(i - 1, j); V[j].push(C && D ? 0 : C !== D ? 1 : vE[j][i].weight > cut ? 1 : 0); } }
+    return { h: H, v: V, clarity: best };
+  }
+
+  // ---- public ----
+  function detect(img) {
+    var w = img.width, h = img.height, g = grayOf(img), px = sampler(g, w, h), found = [];
+    var long = Math.max(w, h);
+    [[0.0035, 0.028, 1], [0.0035, 0.045], [0.0035, 0.07], [0.007, 0.07]].forEach(function (cfg) {
+      var r = Math.max(2, Math.round(long * cfg[0])), cs = patches(lineMask(cfg[2] ? soften(g, w, h) : g, w, h, r, cfg[1]), w, h, long * 0.012, long * 0.2);
+      var bin = long * 0.02, bins = {};
+      cs.forEach(function (c) { var key = ((c.x / bin) | 0) + ',' + ((c.y / bin) | 0); (bins[key] = bins[key] || []).push(c); });
+      function index(x, y, rad) {
+        var res = [];
+        for (var a = Math.floor((x - rad) / bin); a <= (x + rad) / bin; a++) for (var b = Math.floor((y - rad) / bin); b <= (y + rad) / bin; b++) {
+          var z = bins[a + ',' + b]; if (z) res.push.apply(res, z);
+        }
+        return res;
+      }
+      for (var round = 0; round < 6; round++) {
+        var best = null, free = cs.filter(function (c) { return !c.used; }), step = Math.max(1, Math.floor(free.length / 250));
+        for (var s = 0; s < free.length; s += step) { var L = growLattice(free[s], cs, index); if (!best || L.length > best.length) best = L; }
+        if (!best || best.length < 6) break;
+        best.forEach(function (n) { n.c.used = true; });
+        var G = finish(best); if (G) found.push(G);
+      }
+    });
+    found.sort(function (a, b) { return b.score - a.score; });
+    var keep = [];
+    found.forEach(function (f) { if (!keep.some(function (k) { return overlap(k, f) > 0.3; })) keep.push(f); });
+    keep = keep.slice(0, 6);
+    keep.forEach(function (G) { G.kind = readGrid(img, g, G.S, G.cols, G.rows).kind; });
+    // A pencil-notes grid gives the exact size, so use it to complete the illustrated map beside it.
+    var notes = keep.filter(function (G) { return G.kind === 'notes' && G.cols >= 4 && G.rows >= 4; })[0];
+    if (notes) {
+      var pic = keep.filter(function (G) { return G !== notes && G.kind === 'picture' && G.cols * G.rows >= notes.cols * notes.rows * 0.3; })[0];
+      if (pic) { fitTo(pic, notes); notes.picture = pic; }
+      keep.splice(keep.indexOf(notes), 1); keep.unshift(notes);
+    }
+    return keep;
+
+    function fitTo(pic, notes) {
+      var shape = readGrid(img, g, notes.S, notes.cols, notes.rows), N = notes.cols, M = notes.rows, best = null;
+      function inside(i, j) { return i >= 0 && j >= 0 && i < N && j < M && shape.cells[j * N + i].state !== 'outside'; }
+      for (var dx = Math.min(0, pic.cols - N); dx <= Math.max(0, pic.cols - N); dx++) for (var dy = Math.min(0, pic.rows - M); dy <= Math.max(0, pic.rows - M); dy++) {
+        var S = snap(px, shift(pic.S, dx, dy, N, M), N, M, [{ reach: 0.2, deg: 3 }, { reach: 0.13, deg: 3 }]), hit = 0, tot = 0, stray = 0, i, j;
+        for (j = 0; j <= M; j++) for (i = 0; i < N; i++) tally(inside(i, j) || inside(i, j - 1), probeEdge(px, S, i, j, i + 1, j, 0.12));
+        for (j = 0; j < M; j++) for (i = 0; i <= N; i++) tally(inside(i, j) || inside(i - 1, j), probeEdge(px, S, i, j, i, j + 1, 0.12));
+        var sc = hit / tot - stray / tot;
+        if (!best || sc > best.sc) best = { S: S, sc: sc, hit: hit / tot };
+      }
+      function tally(want, e) { var l = isLine(e, S); if (want) { tot++; if (l) hit++; } else if (l) stray++; }
+      pic.S = best.S; pic.cols = N; pic.rows = M; pic.match = best.hit;
+    }
+
+    function finish(list) {
+      var i0 = 1e9, i1 = -1e9, j0 = 1e9, j1 = -1e9;
+      list.forEach(function (n) { i0 = Math.min(i0, n.i); i1 = Math.max(i1, n.i); j0 = Math.min(j0, n.j); j1 = Math.max(j1, n.j); });
+      var cols = i1 - i0 + 1, rows = j1 - j0 + 1;
+      if (cols < 2 || rows < 2 || cols > 20 || rows > 20) return null;
+      var obs = list.map(function (n) { return { u: n.i - i0 + 0.5, v: n.j - j0 + 0.5, x: n.c.x, y: n.c.y }; });
+      var pitch = median(list.map(function (n) { return Math.hypot(n.ex[0], n.ex[1]); }));
+      var deg = Math.min(cols, rows) >= 5 && list.length >= 25 ? 3 : Math.min(cols, rows) >= 3 && list.length >= 8 ? 2 : 1;
+      var S = fitSurface(obs, frameFor(0, 0, cols, rows), deg, pitch * 0.15);
+      S = snap(px, S, cols, rows, [{ reach: 0.2, deg: Math.max(2, deg) }, { reach: 0.12, deg: deg < 3 ? 2 : 3 }]);
+      // Rows or columns the patches missed (dark objects, labels) still have printed lines.
+      for (var tries = 0; tries < 12; tries++) {
+        var grew = false;
+        for (var side = 0; side < 4; side++) {
+          if (cols >= 20 || rows >= 20) break;
+          if (growthSupport(px, S, cols, rows, side)) {
+            if (side < 2) cols++; else rows++;
+            S = shift(S, side === 0 ? -1 : 0, side === 2 ? -1 : 0, cols, rows);
+            S = snap(px, S, cols, rows, [{ reach: 0.2, deg: S.deg }, { reach: 0.12, deg: S.deg }]);
+            grew = true;
+          }
+        }
+        if (!grew) break;
+      }
+      return { S: S, cols: cols, rows: rows, score: list.length * Math.sqrt(pitch), cells: list.length };
+    }
+  }
+  function box(G) {
+    var x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
+    [[0, 0], [1, 0], [0, 1], [1, 1]].forEach(function (c) { var p = at(G.S, c[0] * G.cols, c[1] * G.rows); x0 = Math.min(x0, p[0]); x1 = Math.max(x1, p[0]); y0 = Math.min(y0, p[1]); y1 = Math.max(y1, p[1]); });
+    return [x0, y0, x1, y1];
+  }
+  function overlap(a, b) {
+    var A = box(a), B = box(b), w = Math.min(A[2], B[2]) - Math.max(A[0], B[0]), h = Math.min(A[3], B[3]) - Math.max(A[1], B[1]);
+    if (w <= 0 || h <= 0) return 0;
+    return w * h / Math.min((A[2] - A[0]) * (A[3] - A[1]), (B[2] - B[0]) * (B[3] - B[1]));
+  }
+
+  // The person placed the four corners (TL,TR,BR,BL) and gave the size.
+  function fromCorners(img, q, cols, rows, useSnap) {
+    var A = [], b = [], src = [[0, 0], [1, 0], [1, 1], [0, 1]];
+    for (var k = 0; k < 4; k++) {
+      var u = src[k][0], v = src[k][1], x = q[k][0], y = q[k][1];
+      A.push([u, v, 1, 0, 0, 0, -u * x, -v * x]); b.push(x); A.push([0, 0, 0, u, v, 1, -u * y, -v * y]); b.push(y);
+    }
+    var H = solve(A, b), obs = [];
+    for (var j = 0; j <= rows; j++) for (var i = 0; i <= cols; i++) {
+      var a = i / cols, c = j / rows, d = H[6] * a + H[7] * c + 1;
+      obs.push({ u: i, v: j, x: (H[0] * a + H[1] * c + H[2]) / d, y: (H[3] * a + H[4] * c + H[5]) / d });
+    }
+    var deg = Math.min(cols, rows) >= 4 ? 3 : 2, S = fitSurface(obs, frameFor(0, 0, cols, rows), deg, 1e6);
+    if (useSnap !== false) S = snap(sampler(grayOf(img), img.width, img.height), S, cols, rows, [{ reach: 0.35, deg: 2 }, { reach: 0.22, deg: deg }, { reach: 0.13, deg: deg }]);
+    return { S: S, cols: cols, rows: rows };
+  }
+  function corners(G) { return [at(G.S, 0, 0), at(G.S, G.cols, 0), at(G.S, G.cols, G.rows), at(G.S, 0, G.rows)]; }
+  function read(img, G) { return readGrid(img, grayOf(img), G.S, G.cols, G.rows); }
+
+  // Runs in a worker so the screen stays responsive.
+  var photo = null;
+  function handle(m) {
+    if (m.img) photo = m.img;
+    if (m.type === 'detect') return detect(photo).map(function (G) { return pack(G, read(photo, G)); });
+    if (m.type === 'flatten') return flatten(photo, m.grid, m.size);
+    var G = fromCorners(photo, m.corners, m.cols, m.rows, m.snap);
+    return pack(G, read(photo, G));
+  }
+  // Redraw a (possibly bowed) grid as a flat picture with square cells of `size` pixels.
+  function flatten(img, G, size) {
+    var W = G.cols * size, H = G.rows * size, out = new Uint8ClampedArray(W * H * 4), d = img.data, w = img.width, h = img.height;
+    // Brighten dim photos so the lightest parts of the map look like lit paper.
+    var tally = new Uint32Array(256), n = 0, top = 255, sum = 0, i, j;
+    for (j = 0.05; j < G.rows; j += 0.1) for (i = 0.05; i < G.cols; i += 0.1) {
+      var s = at(G.S, i, j), z = (Math.max(0, Math.min(h - 1, s[1] | 0)) * w + Math.max(0, Math.min(w - 1, s[0] | 0))) * 4;
+      tally[Math.max(d[z], d[z + 1], d[z + 2])]++; n++;
+    }
+    while (top > 60 && (sum += tally[top]) < n * 0.03) top--;
+    var gain = Math.max(1, Math.min(2.4, 238 / top));
+    for (var y = 0, o = 0; y < H; y++) for (var x = 0; x < W; x++, o += 4) {
+      var p = at(G.S, (x + 0.5) / size, (y + 0.5) / size);
+      var sx = Math.max(0, Math.min(w - 1.01, p[0])), sy = Math.max(0, Math.min(h - 1.01, p[1])), ix = sx | 0, iy = sy | 0, fx = sx - ix, fy = sy - iy, q = (iy * w + ix) * 4;
+      for (var c = 0; c < 3; c++) out[o + c] = gain * ((d[q + c] * (1 - fx) + d[q + 4 + c] * fx) * (1 - fy) + (d[q + w * 4 + c] * (1 - fx) + d[q + w * 4 + 4 + c] * fx) * fy);
+      out[o + 3] = 255;
+    }
+    return { width: W, height: H, data: out };
+  }
+  function pack(G, R) {
+    var pts = [], i, j;
+    for (j = 0; j <= G.rows; j++) for (i = 0; i <= G.cols; i++) pts.push(at(G.S, i, j));
+    return { cols: G.cols, rows: G.rows, S: G.S, pts: pts, kind: R.kind, corners: corners(G), walls: R.walls, match: G.match || 0,
+      cells: R.cells.map(function (c) { return { state: c.state, sure: c.sure }; }) };
+  }
+  if (typeof WorkerGlobalScope !== 'undefined' && typeof self !== 'undefined' && self instanceof WorkerGlobalScope) {
+    self.onmessage = function (e) {
+      try { self.postMessage({ id: e.data.id, ok: handle(e.data) }); } catch (err) { self.postMessage({ id: e.data.id, error: String(err && err.message || err) }); }
+    };
+  }
+
+  root.GridScan = { handle: handle, detect: detect, fromCorners: fromCorners, corners: corners, read: read, at: at };
+})(typeof module !== 'undefined' && module.exports ? module.exports : (typeof self !== 'undefined' ? self : this));
