@@ -6,6 +6,7 @@
  *     walls:   { h:[rows+1][cols], v:[rows][cols+1] }        1 = heavy border between areas
  *     letters: ['A','B',...,'V'],  placed: { A: cellIndex },
  *     crosses: { cellIndex: 1 },   notes: { cellIndex: 'AC' },
+ *     hints:   { c: { column: 'GK' }, r: { row: 'H' } }      letters that could be somewhere in that line
  *     picture: data URL of the flattened map, or '' }
  */
 (function () {
@@ -89,7 +90,7 @@
     for (var i = 0; i < n - 1; i++) letters.push(String.fromCharCode(65 + i));
     letters.push('V');
     return { v: 1, id: String(now.getTime()), title: 'Puzzle, ' + now.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' }), made: now.getTime(), cols: cols, rows: rows,
-      cells: cells, walls: walls, letters: letters, placed: {}, crosses: {}, notes: {}, picture: picture };
+      cells: cells, walls: walls, letters: letters, placed: {}, crosses: {}, notes: {}, hints: { c: {}, r: {} }, picture: picture };
   }
 
   // ---------- scanner ----------
@@ -238,18 +239,19 @@
   var P = null, mode = 'place', letter = 'A', paint = 'blocked', plain = false, zoom = 1, past = [], future = [], unsure = {}, nodes = [];
   var PAINTS = [['blocked', 'Blocked'], ['open', 'Open'], ['object', 'Object you can be on'], ['outside', 'Not part of grid'], ['wall', 'Area border']];
   var HINT = {
-    place: 'Pick a letter, then tap its square. Tap a placed letter to remove it.',
-    note: 'Pick a letter, then tap squares where that person might be.',
-    cross: 'Tap squares nobody can be in.',
+    place: 'Pick a letter, then tap its square. Know only the column or row? Tap the slot above it or to its right.',
+    note: 'Pick a letter, then tap squares, column tops or row ends where that person might be.',
+    cross: 'Tap a square nobody can be in, or drag across several. Tap again to clear it.',
     edit: 'Pick what a square should be, then tap it. For a border, tap near the edge.'
   };
   function play(p, m, fresh) {
     if (!fresh) unsure = {};
+    if (!p.hints) p.hints = { c: {}, r: {} }; // puzzles saved by version 1
     P = p; mode = m || 'place'; plain = false; zoom = 1; past = []; future = []; letter = p.letters.filter(function (l) { return p.placed[l] === undefined; })[0] || p.letters[0];
     $('title').value = p.title; $('picker').hidden = true; save(p); show('play'); build(); paintAll();
   }
-  function state() { return JSON.stringify([P.cells, P.walls, P.placed, P.crosses, P.notes, P.letters]); }
-  function restore(s) { var a = JSON.parse(s); P.cells = a[0]; P.walls = a[1]; P.placed = a[2]; P.crosses = a[3]; P.notes = a[4]; P.letters = a[5]; if (P.letters.indexOf(letter) < 0) letter = P.letters[0]; }
+  function state() { return JSON.stringify([P.cells, P.walls, P.placed, P.crosses, P.notes, P.letters, P.hints]); }
+  function restore(s) { var a = JSON.parse(s); P.cells = a[0]; P.walls = a[1]; P.placed = a[2]; P.crosses = a[3]; P.notes = a[4]; P.letters = a[5]; P.hints = a[6]; if (P.letters.indexOf(letter) < 0) letter = P.letters[0]; }
   function change(fn) { var b = state(); fn(); if (state() === b) return; past.push(b); if (past.length > 200) past.shift(); future = []; save(P); paintAll(); }
   $('undo').addEventListener('click', function () { if (past.length) { future.push(state()); restore(past.pop()); save(P); paintAll(); } });
   $('redo').addEventListener('click', function () { if (future.length) { past.push(state()); restore(future.pop()); save(P); paintAll(); } });
@@ -257,38 +259,60 @@
   $('title').addEventListener('change', function () { P.title = this.value.trim() || 'Untitled puzzle'; this.value = P.title; save(P); });
 
   function build() {
-    var B = $('board'), wide = window.innerWidth >= 820, gut = 20, i;
-    var room = (wide ? Math.min(1240, window.innerWidth) - 400 : window.innerWidth - 10) - gut, high = window.innerHeight - (wide ? 100 : 330);
+    var B = $('board'), wide = window.innerWidth >= 820, gut = 20, slot = 34, top = gut + slot, i;
+    var room = (wide ? Math.min(1240, window.innerWidth) - 400 : window.innerWidth - 10) - gut - slot, high = window.innerHeight - (wide ? 134 : 364);
     var s = Math.max(24, Math.floor(Math.min(room / P.cols, Math.max(high, 300) / P.rows, 96))); if (!wide) s = Math.max(s, Math.floor(Math.min(room / P.cols, 96)));
     s = Math.floor(s * zoom);
-    B.textContent = ''; B.style.width = s * P.cols + gut + 'px'; B.style.height = s * P.rows + gut + 'px'; B.style.setProperty('--s', s + 'px'); nodes = [];
+    B.textContent = ''; B.style.width = s * P.cols + gut + slot + 'px'; B.style.height = s * P.rows + top + 'px'; B.style.setProperty('--s', s + 'px'); nodes = [];
     function box(e, x, y, w, h) { e.style.left = x + 'px'; e.style.top = y + 'px'; e.style.width = w + 'px'; e.style.height = h + 'px'; return e; }
     for (i = 0; i < P.cols; i++) B.appendChild(box(el('span', 'num cn', i + 1), gut + i * s, 0, s, gut));
-    for (i = 0; i < P.rows; i++) B.appendChild(box(el('span', 'num rn', i + 1), 0, gut + i * s, gut, s));
-    var pic = box(el('div', 'pic'), gut, gut, s * P.cols, s * P.rows); if (P.picture) pic.style.backgroundImage = 'url(' + P.picture + ')'; B.appendChild(pic);
+    for (i = 0; i < P.rows; i++) B.appendChild(box(el('span', 'num rn', i + 1), 0, top + i * s, gut, s));
+    function addSlot(kind, n, x, y, w, h) { var b = box(el('button', 'slot'), x, y, w, h); b.type = 'button'; b.dataset.kind = kind; b.dataset.n = n; B.appendChild(b); }
+    for (i = 0; i < P.cols; i++) addSlot('c', i, gut + i * s, gut, s, slot);
+    for (i = 0; i < P.rows; i++) addSlot('r', i, gut + P.cols * s, top + i * s, slot, s);
+    var pic = box(el('div', 'pic'), gut, top, s * P.cols, s * P.rows); if (P.picture) pic.style.backgroundImage = 'url(' + P.picture + ')'; B.appendChild(pic);
     P.cells.forEach(function (_, k) {
-      var c = box(el('button', 'c'), gut + (k % P.cols) * s, gut + (k / P.cols | 0) * s, s, s); c.type = 'button'; c.dataset.k = k; B.appendChild(c); nodes.push(c);
+      var c = box(el('button', 'c'), gut + (k % P.cols) * s, top + (k / P.cols | 0) * s, s, s); c.type = 'button'; c.dataset.k = k; B.appendChild(c); nodes.push(c);
     });
-    var svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg'); box(svg, gut, gut, s * P.cols, s * P.rows); svg.setAttribute('viewBox', '0 0 ' + P.cols + ' ' + P.rows);
+    var svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg'); box(svg, gut, top, s * P.cols, s * P.rows); svg.setAttribute('viewBox', '0 0 ' + P.cols + ' ' + P.rows);
     var path = document.createElementNS('http://www.w3.org/2000/svg', 'path'); path.setAttribute('id', 'walls'); path.setAttribute('fill', 'none'); path.setAttribute('stroke-linecap', 'square'); path.setAttribute('stroke-width', '.06'); svg.appendChild(path); B.appendChild(svg);
   }
   function taken(k) { // the letter already standing in this row or column
     var hit = ''; P.letters.forEach(function (l) { var q = P.placed[l]; if (q !== undefined && q !== k && (q % P.cols === k % P.cols || (q / P.cols | 0) === (k / P.cols | 0))) hit = hit || l; }); return hit;
   }
+  // Squares the chosen letter could still be in, given the rows and columns it is pencilled against.
+  function candidates(at) {
+    var out = {}, cs = lines('c', letter), rs = lines('r', letter);
+    if (mode === 'edit' || P.placed[letter] !== undefined || (!cs.length && !rs.length)) return out;
+    P.cells.forEach(function (st, k) {
+      if (st === 'blocked' || st === 'outside' || at[k] || P.crosses[k] || taken(k)) return;
+      if ((!cs.length || cs.indexOf(k % P.cols) >= 0) && (!rs.length || rs.indexOf(k / P.cols | 0) >= 0)) out[k] = 1;
+    });
+    return out;
+  }
+  function lines(kind, l) { return Object.keys(P.hints[kind]).filter(function (n) { return P.hints[kind][n].indexOf(l) >= 0; }).map(Number); }
+  function toggle(map, key, l) { var s = map[key] || ''; s = s.indexOf(l) >= 0 ? s.replace(l, '') : (s + l).split('').sort().join(''); if (s) map[key] = s; else delete map[key]; }
   function paintAll() {
-    var pic = P.picture && !plain, at = {}; $('board').className = (pic ? 'withpic' : '') + (mode === 'edit' ? ' fix' : '');
+    var pic = P.picture && !plain, at = {}; $('board').className = (pic ? 'withpic' : '') + (mode === 'cross' && zoom === 1 ? ' swipe' : '') + (mode === 'edit' ? ' fix' : '');
     document.querySelector('.pic').hidden = !pic;
     Object.keys(P.placed).forEach(function (l) { at[P.placed[l]] = l; });
-    var rowsOn = {}, colsOn = {};
+    var rowsOn = {}, colsOn = {}, could = candidates(at);
     nodes.forEach(function (n, k) {
       var st = P.cells[k], l = at[k], who = st === 'outside' || l ? '' : taken(k), c = 'c ' + st;
       if (l) { rowsOn[k / P.cols | 0] = 1; colsOn[k % P.cols] = 1; }
       if (who && st !== 'blocked' && mode !== 'edit') c += ' off'; else if (P.crosses[k] && !l && mode !== 'edit') c += ' x';
+      if (could[k]) c += ' could';
       if (mode === 'edit' && unsure[k]) c += ' unsure';
       n.className = c; n.textContent = '';
       if (l) n.appendChild(el('b', '', l)); else if (P.notes[k] && !who && mode !== 'edit') n.appendChild(el('i', '', P.notes[k]));
       n.disabled = false; n.tabIndex = st === 'outside' && mode !== 'edit' ? -1 : 0;
-      n.setAttribute('aria-label', 'Row ' + ((k / P.cols | 0) + 1) + ', column ' + (k % P.cols + 1) + ': ' + (l ? l + ' is here' : st === 'blocked' ? 'blocked' : st === 'outside' ? 'not part of the grid' : who ? 'ruled out by ' + who : P.crosses[k] ? 'crossed out' : 'open') + (P.notes[k] && !l ? ', notes ' + P.notes[k] : ''));
+      n.setAttribute('aria-label', 'Row ' + ((k / P.cols | 0) + 1) + ', column ' + (k % P.cols + 1) + ': ' + (l ? l + ' is here' : st === 'blocked' ? 'blocked' : st === 'outside' ? 'not part of the grid' : who ? 'ruled out by ' + who : P.crosses[k] ? 'crossed out' : 'open') + (could[k] ? ', ' + letter + ' could be here' : '') + (P.notes[k] && !l ? ', notes ' + P.notes[k] : ''));
+    });
+    document.querySelectorAll('.slot').forEach(function (b) {
+      var h = P.hints[b.dataset.kind][b.dataset.n] || ''; b.textContent = '';
+      h.split('').forEach(function (l) { b.appendChild(el('span', (l === letter ? 'me' : '') + (P.placed[l] !== undefined ? ' done' : ''), l)); });
+      b.className = 'slot' + (h ? ' has' : '') + (h.length > 2 ? ' many' : ''); b.disabled = mode === 'edit';
+      b.setAttribute('aria-label', (b.dataset.kind === 'c' ? 'Column ' : 'Row ') + (+b.dataset.n + 1) + ' could hold: ' + (h.split('').join(', ') || 'nobody yet'));
     });
     document.querySelectorAll('.cn').forEach(function (e, i) { e.classList.toggle('on', !!colsOn[i]); }); document.querySelectorAll('.rn').forEach(function (e, i) { e.classList.toggle('on', !!rowsOn[i]); });
     var d = '', i, j;
@@ -314,7 +338,12 @@
   document.querySelectorAll('#modes button').forEach(function (b) { b.addEventListener('click', function () { mode = b.dataset.mode; paintAll(); }); });
 
   $('board').addEventListener('click', function (e) {
-    var n = e.target.closest ? e.target.closest('.c') : null; if (!n) return;
+    var sl = e.target.closest('.slot');
+    if (sl) {
+      if (mode === 'cross') return toast('To put a letter here, choose Place or Note first.');
+      return change(function () { toggle(P.hints[sl.dataset.kind], sl.dataset.n, letter); });
+    }
+    var n = e.target.closest('.c'); if (!n || swiped) { swiped = false; return; }
     var k = +n.dataset.k, st = P.cells[k], here = P.letters.filter(function (l) { return P.placed[l] === k; })[0];
     if (mode === 'edit') return fix(n, k, e);
     if (st === 'outside') return;
@@ -327,8 +356,28 @@
       var free = P.letters.filter(function (l) { return P.placed[l] === undefined; }); if (free.length) { letter = free[0]; paintAll(); }
     } else if (here || taken(k)) { toast(here ? here + ' is already here.' : 'That square is already ruled out.');
     } else if (mode === 'cross') change(function () { if (P.crosses[k]) delete P.crosses[k]; else P.crosses[k] = 1; });
-    else change(function () { var s = P.notes[k] || ''; s = s.indexOf(letter) >= 0 ? s.replace(letter, '') : (s + letter).split('').sort().join(''); if (s) P.notes[k] = s; else delete P.notes[k]; });
+    else change(function () { toggle(P.notes, k, letter); });
   });
+  // Cross tool: drag over squares to cross (or clear) several in one go, undone as one step.
+  var swipe = null, swiped = false;
+  function crossable(k) { return (P.cells[k] === 'open' || P.cells[k] === 'object') && !taken(k) && !P.letters.some(function (l) { return P.placed[l] === k; }); }
+  $('board').addEventListener('pointerdown', function (e) {
+    swiped = false; swipe = null;
+    var n = e.target.closest('.c'); if (mode !== 'cross' || !n || (zoom > 1 && e.pointerType !== 'mouse')) return;
+    swipe = { from: +n.dataset.k, on: !P.crosses[n.dataset.k], cells: {} };
+  });
+  window.addEventListener('pointermove', function (e) {
+    if (!swipe) return;
+    var t = document.elementFromPoint(e.clientX, e.clientY), n = t && t.closest('#board .c'); if (!n) return;
+    var k = +n.dataset.k; if (k === swipe.from && !swiped) return;
+    [swipe.from, k].forEach(function (q) { if (crossable(q) && !swipe.cells[q]) { swipe.cells[q] = 1; nodes[q].classList.toggle('x', swipe.on); } }); swiped = true;
+  });
+  window.addEventListener('pointerup', function () {
+    var s = swipe; swipe = null; if (!s || !swiped) return;
+    change(function () { Object.keys(s.cells).forEach(function (q) { if (s.on) P.crosses[q] = 1; else delete P.crosses[q]; }); });
+    setTimeout(function () { swiped = false; }, 0);
+  });
+  window.addEventListener('pointercancel', function () { if (swipe) { swipe = null; swiped = false; paintAll(); } });
   function fix(n, k, e) {
     var i = k % P.cols, j = k / P.cols | 0;
     if (paint === 'wall') {
@@ -346,7 +395,7 @@
   }
   $('view').addEventListener('click', function () { plain = !plain; paintAll(); });
   $('zoom').addEventListener('click', function () { zoom = zoom > 1 ? 1 : 1.8; build(); paintAll(); });
-  $('clear').addEventListener('click', function () { ask('Clear all letters, notes and crosses? The grid itself stays, and Undo brings them back.', 'Clear').then(function (y) { if (y) change(function () { P.placed = {}; P.crosses = {}; P.notes = {}; }); }); });
+  $('clear').addEventListener('click', function () { ask('Clear all letters, notes and crosses? The grid itself stays, and Undo brings them back.', 'Clear').then(function (y) { if (y) change(function () { P.placed = {}; P.crosses = {}; P.notes = {}; P.hints = { c: {}, r: {} }; }); }); });
   $('letters').addEventListener('click', function () { $('picker').hidden = !$('picker').hidden; paintAll(); });
   function picker() {
     $('picker').textContent = '';
@@ -354,7 +403,7 @@
       var on = P.letters.indexOf(l) >= 0, b = el('button', on ? 'on' : '', l); b.type = 'button'; b.setAttribute('aria-pressed', on);
       b.addEventListener('click', function () {
         if (on && P.letters.length === 1) return;
-        change(function () { if (on) { P.letters.splice(P.letters.indexOf(l), 1); delete P.placed[l]; Object.keys(P.notes).forEach(function (k) { P.notes[k] = P.notes[k].replace(l, ''); if (!P.notes[k]) delete P.notes[k]; }); if (letter === l) letter = P.letters[0]; } else { P.letters.push(l); P.letters.sort(); } });
+        change(function () { if (on) { P.letters.splice(P.letters.indexOf(l), 1); delete P.placed[l]; Object.keys(P.notes).forEach(function (k) { P.notes[k] = P.notes[k].replace(l, ''); if (!P.notes[k]) delete P.notes[k]; }); ['c', 'r'].forEach(function (z) { lines(z, l).forEach(function (n) { toggle(P.hints[z], n, l); }); }); if (letter === l) letter = P.letters[0]; } else { P.letters.push(l); P.letters.sort(); } });
       });
       $('picker').appendChild(b);
     });
@@ -362,5 +411,12 @@
   var rt; window.addEventListener('resize', function () { clearTimeout(rt); rt = setTimeout(function () { if (!$('play').hidden) { build(); paintAll(); } else if (!$('scan').hidden && scan.canvas) { fitStage(); draw(); } }, 120); });
 
   openDb().then(home);
-  if ('serviceWorker' in navigator && document.querySelector('link[rel=manifest]')) navigator.serviceWorker.register('sw.js').catch(function () {});
+  if ('serviceWorker' in navigator && document.querySelector('link[rel=manifest]')) {
+    var updating = !!navigator.serviceWorker.controller;
+    navigator.serviceWorker.register('sw.js').then(function (r) { return r.update(); }).catch(function () {});
+    navigator.serviceWorker.addEventListener('controllerchange', function () {
+      if (!updating) { updating = true; return; }
+      if (!$('home').hidden) location.reload(); else toast('Murdoko has been updated. Reopen it to use the new version.');
+    });
+  }
 })();

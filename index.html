@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <title>Murdoko</title>
-<meta name="claude:search" content="A phone and tablet app for grid deduction puzzles. Photograph a printed puzzle, check the squares it read, then place a letter to cross out the rest of its row and column. Includes pencil notes, crosses, undo and saved puzzles, on a plum and lilac board.">
+<meta name="claude:search" content="A phone and tablet app for grid deduction puzzles. Photograph a printed puzzle, check the squares it read, then place a letter to cross out the rest of its row and column. Includes letters pencilled against a row or column, notes, crosses, undo and saved puzzles, on a plum and lilac board.">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="theme-color" content="#3a2151">
 <link rel="manifest" href="manifest.webmanifest">
@@ -30,6 +30,7 @@
     <ul id="saved"></ul>
     <p id="none">Nothing saved yet. Puzzles you scan are kept on this device.</p>
     <button id="blank" class="link" type="button">Start from a blank grid</button>
+    <p class="tip">Version 2</p>
   </section>
 </main>
 
@@ -59,7 +60,7 @@
     <div id="scroller"><div id="board"></div></div>
     <div class="panel">
       <div class="seg" id="modes" role="group" aria-label="Tool">
-        <button type="button" data-mode="place">Place</button><button type="button" data-mode="note">Note</button><button type="button" data-mode="cross">Cross</button><button type="button" data-mode="edit">Fix grid</button>
+        <button type="button" data-mode="place">Place</button><button type="button" data-mode="note">Note</button><button type="button" data-mode="cross">Cross ×</button><button type="button" data-mode="edit">Fix grid</button>
       </div>
       <p id="hint" role="status"></p>
       <div id="tray" class="tray"></div>
