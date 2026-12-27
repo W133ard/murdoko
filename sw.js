@@ -1,5 +1,5 @@
 // Keeps the app working offline. Raise the number whenever any file changes.
-var CACHE = 'murdoko-2';
+var CACHE = 'murdoko-3';
 var FILES = ['./', 'index.html', 'style.css', 'app.js', 'scan.js', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png'];
 self.addEventListener('install', function (e) { e.waitUntil(caches.open(CACHE).then(function (c) { return c.addAll(FILES.map(function (f) { return new Request(f, { cache: 'reload' }); })); }).then(function () { return self.skipWaiting(); })); });
 self.addEventListener('activate', function (e) {

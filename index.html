@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <title>Murdoko</title>
-<meta name="claude:search" content="A phone and tablet app for grid deduction puzzles. Photograph a printed puzzle, check the squares it read, then place a letter to cross out the rest of its row and column. Includes letters pencilled against a row or column, notes, crosses, undo and saved puzzles, on a plum and lilac board.">
+<meta name="claude:search" content="A phone and tablet app for grid deduction puzzles. Photograph a printed puzzle, check the squares it read, see its rooms in colour, then place a letter to cross out the rest of its row and column. Includes letters pencilled against a row or column, notes, crosses, undo and saved puzzles, on a plum and lilac board.">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="theme-color" content="#3a2151">
 <link rel="manifest" href="manifest.webmanifest">
@@ -25,12 +25,12 @@
     </div>
   </header>
   <section class="wrap">
-    <p class="tip">Fit the whole page in the frame, flat and in focus. If the page has the small empty notes grid, include it: its grey squares are what the scan reads best.</p>
+    <p class="tip">Get the whole colour map in the frame, flat and in focus. If the page also has the small notes grid, include that too: the scan uses it to double-check the rooms and blocked squares.</p>
     <h2>Your puzzles</h2>
     <ul id="saved"></ul>
     <p id="none">Nothing saved yet. Puzzles you scan are kept on this device.</p>
     <button id="blank" class="link" type="button">Start from a blank grid</button>
-    <p class="tip">Version 2</p>
+    <p class="tip">Version 3</p>
   </section>
 </main>
 
@@ -45,7 +45,7 @@
         <div class="step"><span>Columns</span><button type="button" data-step="cols,-1" aria-label="Fewer columns">−</button><output id="nCols">6</output><button type="button" data-step="cols,1" aria-label="More columns">+</button></div>
         <div class="step"><span>Rows</span><button type="button" data-step="rows,-1" aria-label="Fewer rows">−</button><output id="nRows">6</output><button type="button" data-step="rows,1" aria-label="More rows">+</button></div>
       </div>
-      <p class="tip">Red lines should sit on the printed lines, with grey squares marked. If not, drag the four corners to the corners of the grid and set the size.</p>
+      <p class="tip">Red lines should sit on the printed lines, blue lines should follow the rooms, and red dots mark blocked squares. If not, drag the four corners to the corners of the grid and set the size.</p>
     </div>
   </div>
 </main>
@@ -65,6 +65,8 @@
       <p id="hint" role="status"></p>
       <div id="tray" class="tray"></div>
       <div id="paints" class="tray" hidden></div>
+      <label id="nameRow" hidden><span>Room name</span><input id="roomName" maxlength="24" autocomplete="off" autocapitalize="words" enterkeyhint="done"></label>
+      <div id="rooms" class="tray"></div>
       <div class="row small" id="extras">
         <button id="view" type="button">Plain view</button><button id="zoom" type="button">Zoom in</button><button id="letters" type="button">Letters</button><button id="clear" type="button">Clear</button>
       </div>

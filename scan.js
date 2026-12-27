@@ -173,9 +173,11 @@
     }
     return { coef: coef, deg: deg, frame: frame };
   }
-  function at(S, u, v) {
-    var t = terms((u - S.frame.cu) / S.frame.s, (v - S.frame.cv) / S.frame.s, S.deg), m = t.length, x = 0, y = 0;
-    for (var i = 0; i < m; i++) { x += S.coef[i] * t[i]; y += S.coef[i + m] * t[i]; }
+  function at(S, u, v) { // same terms as above, written out because this runs millions of times
+    var a = (u - S.frame.cu) / S.frame.s, b = (v - S.frame.cv) / S.frame.s, c = S.coef, m = S.deg >= 3 ? 10 : S.deg >= 2 ? 6 : 4, ab = a * b;
+    var x = c[0] + c[1] * a + c[2] * b + c[3] * ab, y = c[m] + c[m + 1] * a + c[m + 2] * b + c[m + 3] * ab;
+    if (m > 4) { var aa = a * a, bb = b * b; x += c[4] * aa + c[5] * bb; y += c[m + 4] * aa + c[m + 5] * bb; }
+    if (m > 6) { x += c[6] * aa * b + c[7] * a * bb + c[8] * aa * a + c[9] * bb * b; y += c[m + 6] * aa * b + c[m + 7] * a * bb + c[m + 8] * aa * a + c[m + 9] * bb * b; }
     return [x, y];
   }
   function frameFor(u0, v0, u1, v1) {
@@ -192,9 +194,10 @@
 
   /* Look across one cell edge. Returns where the line sits, how dark it is relative to its
      surroundings, how wide it is, and what share of the edge actually has a line. */
+  var quick = false; // coarser sampling while trying out grid sizes
   function probeEdge(px, S, u0, v0, u1, v1, reach) {
     var a = at(S, u0, v0), b = at(S, u1, v1), dx = b[0] - a[0], dy = b[1] - a[1], L = Math.hypot(dx, dy) || 1;
-    var nx = -dy / L, ny = dx / L, K = 13, R = Math.max(3, reach * L), n = Math.ceil(R * 2) * 2 + 1;
+    var nx = -dy / L, ny = dx / L, K = quick ? 7 : 13, R = Math.max(3, reach * L), n = quick ? Math.ceil(R) * 2 + 1 : Math.ceil(R * 2) * 2 + 1;
     var hits = [], hit = 0, dark = [], avg = [], up = 0, down = 0;
     for (var k = 0; k < K; k++) {
       var f = 0.14 + 0.72 * k / (K - 1), c = at(S, u0 + (u1 - u0) * f, v0 + (v1 - v0) * f);
@@ -230,7 +233,7 @@
   function num(a, b) { return a - b; }
   function median(a) { if (!a.length) return 0; var s = a.slice().sort(num); return s[s.length >> 1]; }
 
-  function snap(px, S, cols, rows, passes) {
+  function snap(px, S, cols, rows, passes, rim) { // rim: how far to trust the outer lines (default 1)
     for (var p = 0; p < passes.length; p++) {
       var reach = passes[p].reach, obs = [], i, j;
       var pitch = Math.hypot(at(S, cols / 2 + 0.5, rows / 2)[0] - at(S, cols / 2 - 0.5, rows / 2)[0],
@@ -248,10 +251,11 @@
       if (e.share < 0.6 || !e.hits.length) return;
       var m = median(e.hits.map(function (h) { return h.off; })), used = 0;
       e.hits.forEach(function (h) { if (Math.abs(h.off - m) < 0.05 * pitch + 1) used++; });
-      if (used < 7) return;
-      e.hits.forEach(function (h) {
+      if (used < e.hits.length * 0.55) return;
+      e.hits.forEach(function (h, k) {
+        if (!quick && k % 2) return;
         if (Math.abs(h.off - m) >= 0.05 * pitch + 1) return;
-        obs.push({ u: u0 + (u1 - u0) * h.f, v: v0 + (v1 - v0) * h.f, x: h.x, y: h.y, nx: e.nx, ny: e.ny, w: 0.3 });
+        obs.push({ u: u0 + (u1 - u0) * h.f, v: v0 + (v1 - v0) * h.f, x: h.x, y: h.y, nx: e.nx, ny: e.ny, w: 0.3 * ((u0 === u1 ? u0 % cols : v0 % rows) === 0 ? rim || 1 : 1) });
       });
     }
     return S;
@@ -425,13 +429,151 @@
       var mid = (s[k] + s[k - 1]) / 2;
       if (mid > rim * 0.22 && mid < rim * 0.75 && (s[k] - s[k - 1]) / mid > best) { best = (s[k] - s[k - 1]) / mid; cut = mid; }
     }
-    for (j = 0; j <= rows; j++) { H.push([]); for (i = 0; i < cols; i++) { var A = o(i, j), B = o(i, j - 1); H[j].push(A && B ? 0 : A !== B ? 1 : hE[j][i].weight > cut ? 1 : 0); } }
-    for (j = 0; j < rows; j++) { V.push([]); for (i = 0; i <= cols; i++) { var C = o(i, j), D = o(i - 1, j); V[j].push(C && D ? 0 : C !== D ? 1 : vE[j][i].weight > cut ? 1 : 0); } }
+    /* Rooms: begin with every cell on its own and keep joining the two neighbours with the weakest
+       border between them, on average along its length. This bridges small gaps where furniture or
+       name plates hide a border, and ignores stray lines that enclose nothing. */
+    var id = [], links = {}, n = cols * rows, k2;
+    for (k2 = 0; k2 < n; k2++) id.push(k2);
+    function link(a, b, w) { var q = a < b ? a + ',' + b : b + ',' + a, l = links[q] || (links[q] = { a: Math.min(a, b), b: Math.max(a, b), sum: 0, n: 0 }); l.sum += Math.min(1.6, w / (cut || 1)); l.n++; }
+    for (j = 1; j < rows; j++) for (i = 0; i < cols; i++) if (!o(i, j) && !o(i, j - 1)) link(j * cols + i, (j - 1) * cols + i, hE[j][i].weight);
+    for (j = 0; j < rows; j++) for (i = 1; i < cols; i++) if (!o(i, j) && !o(i - 1, j)) link(j * cols + i, j * cols + i - 1, vE[j][i].weight);
+    for (;;) {
+      var weak = null, q2;
+      for (q2 in links) { var L = links[q2]; if (L.sum / L.n < 1 && (!weak || L.sum / L.n < weak.sum / weak.n)) weak = L; }
+      if (!weak) break;
+      var from = weak.b, to = weak.a, old = links; links = {};
+      for (k2 = 0; k2 < n; k2++) if (id[k2] === from) id[k2] = to;
+      for (q2 in old) {
+        var M = old[q2], x = M.a === from ? to : M.a, y = M.b === from ? to : M.b; if (x === y) continue;
+        var key = Math.min(x, y) + ',' + Math.max(x, y), t = links[key] || (links[key] = { a: Math.min(x, y), b: Math.max(x, y), sum: 0, n: 0 });
+        t.sum += M.sum; t.n += M.n;
+      }
+    }
+    function apart(a, b) { return id[a] !== id[b] ? 1 : 0; }
+    for (j = 0; j <= rows; j++) { H.push([]); for (i = 0; i < cols; i++) { var A = o(i, j), B = o(i, j - 1); H[j].push(A && B ? 0 : A !== B ? 1 : apart(j * cols + i, (j - 1) * cols + i)); } }
+    for (j = 0; j < rows; j++) { V.push([]); for (i = 0; i <= cols; i++) { var C = o(i, j), D = o(i - 1, j); V[j].push(C && D ? 0 : C !== D ? 1 : apart(j * cols + i, j * cols + i - 1)); } }
     return { h: H, v: V, clarity: best };
   }
 
+  // ---- finding illustrated maps ----
+  /* The printed lines of a map all join up, so together they form one large connected shape.
+     Take each such shape, fit a straight side to its top, bottom, left and right (ignoring notches,
+     trees poking over the edge and name plates), then try grid sizes until the lines agree. */
+  function frames(g, w, h, r, rel) {
+    var mask = lineMask(g, w, h, r, rel), seen = new Uint8Array(w * h), stack = new Int32Array(w * h), out = [], big = Math.max(w, h) * 0.1;
+    for (var s = 0; s < mask.length; s++) {
+      if (!mask[s] || seen[s]) continue;
+      var sp = 0, x0 = w, x1 = 0, y0 = h, y1 = 0, pts = [];
+      stack[sp++] = s; seen[s] = 1;
+      while (sp) {
+        var p = stack[--sp], x = p % w, y = (p / w) | 0; pts.push(p);
+        if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
+        for (var dy = -1; dy <= 1; dy++) for (var dx = -1; dx <= 1; dx++) {
+          var a = x + dx, b = y + dy, q = b * w + a;
+          if (a >= 0 && b >= 0 && a < w && b < h && mask[q] && !seen[q]) { seen[q] = 1; stack[sp++] = q; }
+        }
+      }
+      var bw = x1 - x0 + 1, bh = y1 - y0 + 1;
+      if (bw < big || bh < big || bw / bh > 2.2 || bh / bw > 2.2) continue;
+      var top = new Array(bw).fill(-1), bot = new Array(bw).fill(-1), lef = new Array(bh).fill(-1), rig = new Array(bh).fill(-1);
+      pts.forEach(function (p) {
+        var x = p % w - x0, y = (p / w | 0) - y0;
+        if (top[x] < 0 || y < top[x]) top[x] = y; if (y > bot[x]) bot[x] = y;
+        if (lef[y] < 0 || x < lef[y]) lef[y] = x; if (x > rig[y]) rig[y] = x;
+      });
+      var tol = Math.max(bw, bh) * 0.014, T = side(top, tol), B = side(bot, tol), L = side(lef, tol), R = side(rig, tol);
+      if (!T || !B || !L || !R) continue;
+      var meet = function (H, V) { var y = (H[0] * V[1] + H[1]) / (1 - H[0] * V[0]); return [V[0] * y + V[1] + x0, y + y0]; };
+      out.push({ q: [meet(T, L), meet(T, R), meet(B, R), meet(B, L)], size: bw * bh });
+    }
+    return out;
+  }
+  function side(v, tol) { // the straight line most of a profile agrees with: v = m*k + c
+    var pts = [], best = null, k, n = v.length;
+    for (k = 0; k < n; k += Math.max(1, n >> 7)) if (v[k] >= 0) pts.push([k, v[k]]);
+    if (pts.length < 20) return null;
+    for (var a = 0; a < pts.length; a += 2) for (var b = a + (pts.length >> 2); b < pts.length; b += 3) {
+      var m = (pts[b][1] - pts[a][1]) / (pts[b][0] - pts[a][0]), c = pts[a][1] - m * pts[a][0], hit = 0;
+      if (Math.abs(m) > 0.35) continue;
+      for (k = 0; k < pts.length; k++) if (Math.abs(pts[k][1] - m * pts[k][0] - c) < tol) hit++;
+      if (!best || hit > best.hit) best = { hit: hit, m: m, c: c };
+    }
+    return best && best.hit > pts.length * 0.4 ? [best.m, best.c] : null;
+  }
+  // Share of cell edges with a printed line on them. Mid-lines should have none.
+  function agreement(px, S, cols, rows) {
+    var hit = 0, tot = 0, i, j;
+    for (j = 1; j < rows; j++) for (i = 0; i < cols; i++) { tot++; if (isLine(probeEdge(px, S, i, j, i + 1, j, 0.12), S)) hit++; }
+    for (j = 0; j < rows; j++) for (i = 1; i < cols; i++) { tot++; if (isLine(probeEdge(px, S, i, j, i, j + 1, 0.12), S)) hit++; }
+    return hit / tot;
+  }
+  function sizeUp(px, q) {
+    var all = []; quick = true;
+    for (var n = 3; n <= 16; n++) {
+      var S = quadSurface(q, n, n);
+      if (Math.hypot(q[1][0] - q[0][0], q[1][1] - q[0][1]) / n < 16) break;
+      S = snap(px, S, n, n, [{ reach: 0.3, deg: 2 }, { reach: 0.18, deg: n >= 5 ? 3 : 2 }, { reach: 0.12, deg: n >= 5 ? 3 : 2 }]);
+      all.push({ S: S, cols: n, rows: n, fit: agreement(px, S, n, n) });
+    }
+    var top = Math.max.apply(null, all.map(function (a) { return a.fit; }));
+    quick = false;
+    all = all.filter(function (a) { return a.fit >= Math.max(0.5, top * 0.85); });
+    var pick = all[all.length - 1]; if (!pick) return null;
+    pick.fit = agreement(px, pick.S, pick.cols, pick.rows); if (pick.fit < 0.6) return null;
+    // Outer lines are very thick, so settle the shape mostly on the inner ones and keep the best try.
+    if (pick.cols >= 5) [0.32, 0.26, 0.2].forEach(function (reach) {
+      var S = snap(px, pick.S, pick.cols, pick.rows, [{ reach: reach, deg: 3 }, { reach: reach * 0.7, deg: 3 }, { reach: 0.12, deg: 3 }, { reach: 0.1, deg: 3 }], 0.05), fit = agreement(px, S, pick.cols, pick.rows);
+      if (fit > pick.fit) { pick.S = S; pick.fit = fit; }
+    });
+    return pick;
+  }
+
   // ---- public ----
+  /* The colour map comes first. A notes grid of the same size on the same page, if there is one,
+     is used as a cross-check: its grey squares and heavy lines are easier to read exactly. */
   function detect(img) {
+    var w = img.width, h = img.height, g = grayOf(img), px = sampler(g, w, h), long = Math.max(w, h), quads = [], list = [];
+    quick = false;
+    [[0.0035, 0.12], [0.007, 0.15], [0.0035, 0.045]].forEach(function (c, k) {
+      if (k === 2 && list.some(function (G) { return G.kind === 'picture'; })) return;
+      frames(g, w, h, Math.max(2, Math.round(long * c[0])), c[1]).forEach(function (f) {
+        if (f.size < w * h * 0.022 || f.q.some(function (p) { return p[0] < -w * 0.03 || p[1] < -h * 0.03 || p[0] > w * 1.03 || p[1] > h * 1.03; })) return;
+        if (quads.some(function (q) { return q.every(function (p, n) { return Math.hypot(p[0] - f.q[n][0], p[1] - f.q[n][1]) < long * 0.004; }); })) return;
+        quads.push(f.q);
+        var G = sizeUp(px, f.q); if (!G || G.fit < 0.72) return;
+        G.read = readGrid(img, g, G.S, G.cols, G.rows); G.kind = G.read.kind; G.area = f.size; list.push(G);
+      });
+    });
+    if (!list.some(function (G) { return G.kind === 'notes' && G.fit > 0.9; })) {
+      lattices(img).forEach(function (G) {
+        G.fit = agreement(px, G.S, G.cols, G.rows); G.read = readGrid(img, g, G.S, G.cols, G.rows); G.kind = G.read.kind;
+        var b = box(G); G.area = (b[2] - b[0]) * (b[3] - b[1]); if (G.fit > (G.kind === 'notes' ? 0.4 : 0.6)) list.push(G);
+      });
+    }
+    list.sort(function (a, b) { return worth(b) - worth(a); });
+    var keep = [];
+    list.forEach(function (G) { if (!keep.some(function (k) { return overlap(k, G) > 0.3; })) keep.push(G); });
+    var maps = keep.filter(function (G) { return G.kind === 'picture'; }), notes = keep.filter(function (G) { return G.kind === 'notes'; });
+    var map = maps[0], note = notes[0]; knownNotes = note || null;
+    if (map && note && note.cols >= 4) {
+      if (map.cols !== note.cols || map.rows !== note.rows) { // the notes grid counts squares more reliably
+        var again = fromCorners(img, corners(map), note.cols, note.rows), fit = agreement(px, again.S, again.cols, again.rows);
+        if (fit > 0.8) { map.S = again.S; map.cols = again.cols; map.rows = again.rows; map.fit = fit; map.read = readGrid(img, g, map.S, map.cols, map.rows); }
+      }
+      if (map.cols === note.cols && map.rows === note.rows && alike(map.read.cells, note.read.cells) > 0.75) {
+        checkAgainst(map, note);
+      }
+    }
+    var least = Math.max.apply(null, keep.map(function (G) { return G.area; }).concat(0)) * 0.12;
+    // A stray little frame must not push aside a proper notes grid.
+    if (map && note && !map.checked && (worth(map) < worth(note) * 0.5 || note.cols * note.rows > map.cols * map.rows * 1.5)) maps = [], notes = notes.concat(map);
+    return maps.concat(notes).filter(function (G) { return G.area > least; }).slice(0, 6);
+  }
+  function checkAgainst(map, note) { map.checked = true; map.read.cells = note.read.cells; map.read.walls = note.read.walls; }
+  function worth(G) { return Math.pow(G.fit, G.kind === 'notes' ? 3 : 6) * Math.sqrt(G.area) * G.cols * G.rows; }
+  function alike(a, b) { var n = 0; a.forEach(function (c, k) { if ((c.state === 'blocked') === (b[k].state === 'blocked')) n++; }); return n / a.length; }
+
+  function lattices(img) {
     var w = img.width, h = img.height, g = grayOf(img), px = sampler(g, w, h), found = [];
     var long = Math.max(w, h);
     [[0.0035, 0.028, 1], [0.0035, 0.045], [0.0035, 0.07], [0.007, 0.07]].forEach(function (cfg) {
@@ -457,29 +599,7 @@
     var keep = [];
     found.forEach(function (f) { if (!keep.some(function (k) { return overlap(k, f) > 0.3; })) keep.push(f); });
     keep = keep.slice(0, 6);
-    keep.forEach(function (G) { G.kind = readGrid(img, g, G.S, G.cols, G.rows).kind; });
-    // A pencil-notes grid gives the exact size, so use it to complete the illustrated map beside it.
-    var notes = keep.filter(function (G) { return G.kind === 'notes' && G.cols >= 4 && G.rows >= 4; })[0];
-    if (notes) {
-      var pic = keep.filter(function (G) { return G !== notes && G.kind === 'picture' && G.cols * G.rows >= notes.cols * notes.rows * 0.3; })[0];
-      if (pic) { fitTo(pic, notes); notes.picture = pic; }
-      keep.splice(keep.indexOf(notes), 1); keep.unshift(notes);
-    }
     return keep;
-
-    function fitTo(pic, notes) {
-      var shape = readGrid(img, g, notes.S, notes.cols, notes.rows), N = notes.cols, M = notes.rows, best = null;
-      function inside(i, j) { return i >= 0 && j >= 0 && i < N && j < M && shape.cells[j * N + i].state !== 'outside'; }
-      for (var dx = Math.min(0, pic.cols - N); dx <= Math.max(0, pic.cols - N); dx++) for (var dy = Math.min(0, pic.rows - M); dy <= Math.max(0, pic.rows - M); dy++) {
-        var S = snap(px, shift(pic.S, dx, dy, N, M), N, M, [{ reach: 0.2, deg: 3 }, { reach: 0.13, deg: 3 }]), hit = 0, tot = 0, stray = 0, i, j;
-        for (j = 0; j <= M; j++) for (i = 0; i < N; i++) tally(inside(i, j) || inside(i, j - 1), probeEdge(px, S, i, j, i + 1, j, 0.12));
-        for (j = 0; j < M; j++) for (i = 0; i <= N; i++) tally(inside(i, j) || inside(i - 1, j), probeEdge(px, S, i, j, i, j + 1, 0.12));
-        var sc = hit / tot - stray / tot;
-        if (!best || sc > best.sc) best = { S: S, sc: sc, hit: hit / tot };
-      }
-      function tally(want, e) { var l = isLine(e, S); if (want) { tot++; if (l) hit++; } else if (l) stray++; }
-      pic.S = best.S; pic.cols = N; pic.rows = M; pic.match = best.hit;
-    }
 
     function finish(list) {
       var i0 = 1e9, i1 = -1e9, j0 = 1e9, j1 = -1e9;
@@ -520,7 +640,7 @@
   }
 
   // The person placed the four corners (TL,TR,BR,BL) and gave the size.
-  function fromCorners(img, q, cols, rows, useSnap) {
+  function quadSurface(q, cols, rows) {
     var A = [], b = [], src = [[0, 0], [1, 0], [1, 1], [0, 1]];
     for (var k = 0; k < 4; k++) {
       var u = src[k][0], v = src[k][1], x = q[k][0], y = q[k][1];
@@ -531,7 +651,10 @@
       var a = i / cols, c = j / rows, d = H[6] * a + H[7] * c + 1;
       obs.push({ u: i, v: j, x: (H[0] * a + H[1] * c + H[2]) / d, y: (H[3] * a + H[4] * c + H[5]) / d });
     }
-    var deg = Math.min(cols, rows) >= 4 ? 3 : 2, S = fitSurface(obs, frameFor(0, 0, cols, rows), deg, 1e6);
+    return fitSurface(obs, frameFor(0, 0, cols, rows), Math.min(cols, rows) >= 4 ? 3 : 2, 1e6);
+  }
+  function fromCorners(img, q, cols, rows, useSnap) {
+    var deg = Math.min(cols, rows) >= 4 ? 3 : 2, S = quadSurface(q, cols, rows);
     if (useSnap !== false) S = snap(sampler(grayOf(img), img.width, img.height), S, cols, rows, [{ reach: 0.35, deg: 2 }, { reach: 0.22, deg: deg }, { reach: 0.13, deg: deg }]);
     return { S: S, cols: cols, rows: rows };
   }
@@ -539,13 +662,16 @@
   function read(img, G) { return readGrid(img, grayOf(img), G.S, G.cols, G.rows); }
 
   // Runs in a worker so the screen stays responsive.
-  var photo = null;
+  var photo = null, knownNotes = null;
   function handle(m) {
     if (m.img) photo = m.img;
-    if (m.type === 'detect') return detect(photo).map(function (G) { return pack(G, read(photo, G)); });
+    if (m.type === 'detect') return detect(photo).map(function (G) { return pack(G, G.read); });
     if (m.type === 'flatten') return flatten(photo, m.grid, m.size);
     var G = fromCorners(photo, m.corners, m.cols, m.rows, m.snap);
-    return pack(G, read(photo, G));
+    G.read = read(photo, G);
+    var N = knownNotes; // still use the notes grid when the person adjusts the map by hand
+    if (N && G.read.kind === 'picture' && N.cols === G.cols && N.rows === G.rows && alike(G.read.cells, N.read.cells) > 0.75) checkAgainst(G, N);
+    return pack(G, G.read);
   }
   // Redraw a (possibly bowed) grid as a flat picture with square cells of `size` pixels.
   function flatten(img, G, size) {
@@ -569,7 +695,7 @@
   function pack(G, R) {
     var pts = [], i, j;
     for (j = 0; j <= G.rows; j++) for (i = 0; i <= G.cols; i++) pts.push(at(G.S, i, j));
-    return { cols: G.cols, rows: G.rows, S: G.S, pts: pts, kind: R.kind, corners: corners(G), walls: R.walls, match: G.match || 0,
+    return { cols: G.cols, rows: G.rows, S: G.S, pts: pts, kind: G.kind || R.kind, corners: corners(G), walls: R.walls, checked: !!G.checked, fit: G.fit || 0,
       cells: R.cells.map(function (c) { return { state: c.state, sure: c.sure }; }) };
   }
   if (typeof WorkerGlobalScope !== 'undefined' && typeof self !== 'undefined' && self instanceof WorkerGlobalScope) {

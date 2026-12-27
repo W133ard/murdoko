@@ -1,4 +1,4 @@
-# Murdoko, stage one
+# Murdoko, version 3
 
 A web app that installs on a phone or tablet. Plain HTML, CSS and JavaScript, with no third-party packages, no accounts, no keys and no server. Photos are read on the device and never uploaded. Each saved puzzle keeps a flattened picture of its map in the browser's own storage.
 
@@ -16,10 +16,14 @@ Host this folder at any https address, open it on the device, then choose Instal
 
 ## Scan accuracy
 
-- Real 12 x 12 page with a notes grid (one photo): all 144 squares and every area border correct.
-- 48 altered images (24 tilts, bends, dimming and blurs of that photo, 24 computer-drawn grids from 4 x 4 to 12 x 12): 42 came out at the right size, and 41 of those had every blocked square right (the other had 2 wrong). Five of the six failures were the heavily blurred images.
-- Illustrated map alone: the corners usually need setting by hand, and blocked squares are a guess that must be checked.
+The colour map is found first. A notes grid of the same size on the page is used to check blocked squares and rooms.
+
+- Real castle page (12 x 12, map and notes grid): all blocked squares and room borders correct.
+- The same photo cropped to the colour map alone: right size, 8 of 144 squares and 14 border segments wrong.
+- 24 tilted, bent, dimmed or blurred copies of that page: right size on all 24. On 20, every blocked square was right. One had 2 wrong. The 3 heavily blurred ones had 17 to 22 wrong.
+
+These are the images the scan was developed on, so expect new pages to do somewhat worse.
 
 ## Left for later
 
-Manual builder, puzzle design, clues and rule warnings. The record already stores areas (from heavy borders), occupiable objects and placements.
+Manual builder, puzzle design, clues and rule warnings. The record already stores areas (rooms), occupiable objects and placements.
