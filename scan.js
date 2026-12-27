@@ -5,6 +5,7 @@
  *   2. Join cells of similar size into a lattice (row/column numbers for each patch).
  *   3. Fit a smooth curved surface through the lattice, so bowed pages are handled.
  *   4. Snap that surface to the printed lines, then work out the outer edge.
+ *      A small mesh on top of it follows bends too sharp for one surface, such as a page near the spine.
  *   5. Read each cell (blocked / open / outside) and each heavy border.
  */
 (function (root) {
@@ -178,7 +179,27 @@
     var x = c[0] + c[1] * a + c[2] * b + c[3] * ab, y = c[m] + c[m + 1] * a + c[m + 2] * b + c[m + 3] * ab;
     if (m > 4) { var aa = a * a, bb = b * b; x += c[4] * aa + c[5] * bb; y += c[m + 4] * aa + c[m + 5] * bb; }
     if (m > 6) { x += c[6] * aa * b + c[7] * a * bb + c[8] * aa * a + c[9] * bb * b; y += c[m + 6] * aa * b + c[m + 7] * a * bb + c[m + 8] * aa * a + c[m + 9] * bb * b; }
+    if (S.mesh) { var z = bend(S.mesh, u, v); x += z[0]; y += z[1]; }
     return [x, y];
+  }
+  function cubic(t) { var t2 = t * t, t3 = t2 * t; return [(-t3 + 2 * t2 - t) / 2, (3 * t3 - 5 * t2 + 2) / 2, (-3 * t3 + 4 * t2 + t) / 2, (t3 - t2) / 2]; }
+  // Offset of the mesh at (u,v): a smooth curve through the offsets held at the grid's crossings.
+  function bend(M, u, v) {
+    u = Math.max(0, Math.min(M.cols, u)); v = Math.max(0, Math.min(M.rows, v));
+    var i = Math.min(M.cols - 1, u | 0), j = Math.min(M.rows - 1, v | 0), a = cubic(u - i), b = cubic(v - j), x = 0, y = 0, n = M.cols + 1;
+    for (var q = 0; q < 4; q++) for (var p = 0; p < 4; p++) {
+      var ii = i + p - 1, jj = j + q - 1, w = a[p] * b[q]; if (!w) continue;
+      // Past the rim, carry on in a straight line.
+      x += w * node(M.dx, ii, jj, M.cols, M.rows, n); y += w * node(M.dy, ii, jj, M.cols, M.rows, n);
+    }
+    return [x, y];
+  }
+  function node(d, i, j, C, R, n) {
+    if (i < 0) return 2 * node(d, 0, j, C, R, n) - node(d, 1, j, C, R, n);
+    if (i > C) return 2 * node(d, C, j, C, R, n) - node(d, C - 1, j, C, R, n);
+    if (j < 0) return 2 * d[i] - d[n + i];
+    if (j > R) return 2 * d[R * n + i] - d[(R - 1) * n + i];
+    return d[j * n + i];
   }
   function frameFor(u0, v0, u1, v1) {
     return { cu: (u0 + u1) / 2, cv: (v0 + v1) / 2, s: Math.max(u1 - u0, v1 - v0) / 2 || 1 };
@@ -259,6 +280,117 @@
       });
     }
     return S;
+  }
+
+  /* Follow one whole grid line across the page. At each step along it, look for a thin dark line up to
+     `range` squares either side, and take the smoothest path that stays on one. A complete line outweighs
+     the short edges of furniture. `prior` is the path of the line next to it, which bends in much the same way. */
+  function trace(px, S, across, at0, len, range, prior) {
+    var per = 8, n = len * per, half = Math.round(range / 0.02), K = 2 * half + 1, cost = new Float64Array(K), back = [], resp = [], i, k, z;
+    for (i = 0; i < n; i++) {
+      var f = (i + 0.5) / per, row = new Float32Array(K), v = new Float32Array(K + 12), from = new Int8Array(K), next = new Float64Array(K);
+      for (k = 0; k < K + 12; k++) { var o = (k - 6 - half) * 0.02, p = across ? at(S, f, at0 + o) : at(S, at0 + o, f); v[k] = px(p[0], p[1]); }
+      for (k = 0; k < K; k++) {
+        var c = k + 6, a = Math.min(v[c - 3], v[c + 3]), b = Math.min(v[c - 5], v[c + 5]), m = (v[c - 1] + 2 * v[c] + v[c + 1]) / 4;
+        row[k] = Math.max(0, Math.min(0.2, (Math.max(a, b) - m) / Math.max(40, a, b)));
+      }
+      for (k = 0; k < K; k++) {
+        var best = 1e9, bi = 0, off = (k - half) * 0.02, q = prior ? off - prior[i] : off;
+        for (z = Math.max(0, k - 2); z <= Math.min(K - 1, k + 2); z++) { var t = (i ? cost[z] : 0) + 0.02 * (z - k) * (z - k); if (t < best) { best = t; bi = z - k; } }
+        next[k] = best - row[k] + (prior ? 0.35 : 0.06) * q * q; from[k] = bi;
+      }
+      cost = next; back.push(from); resp.push(row);
+    }
+    var end = 0, path = new Array(n), sum = 0; for (k = 1; k < K; k++) if (cost[k] < cost[end]) end = k;
+    var hit = new Array(n);
+    for (i = n - 1; i >= 0; i--) { path[i] = (end - half) * 0.02; hit[i] = resp[i][end]; sum += hit[i]; end += back[i][end]; }
+    return { path: path, hit: hit, score: sum / n, per: per };
+  }
+  function traceAll(px, S, across, cols, rows, range) { // from the clearest line outwards, each guided by the last
+    var lines = across ? rows : cols, len = across ? cols : rows, out = [], j, first = 1;
+    for (j = 0; j <= lines; j++) out.push(trace(px, S, across, j, len, range));
+    function clear(j) { return out[j].score - 0.15 * Math.sqrt(out[j].path.reduce(function (s, x) { return s + x * x; }, 0) / out[j].path.length); }
+    for (j = 1; j < lines; j++) if (clear(j) > clear(first)) first = j;
+    for (j = first + 1; j <= lines; j++) out[j] = trace(px, S, across, j, len, range, out[j - 1].path);
+    for (j = first - 1; j >= 0; j--) out[j] = trace(px, S, across, j, len, range, out[j + 1].path);
+    return out;
+  }
+  /* Follow local bends: trace every line, then settle each crossing between the lines that meet there.
+     Crossings with nothing printed nearby carry on the trend of their neighbours. */
+  function follow(px, S, cols, rows) {
+    if (Math.min(cols, rows) < 4) return S;
+    var a = at(S, cols / 2 - 0.5, rows / 2), b = at(S, cols / 2 + 0.5, rows / 2), pitch = Math.hypot(b[0] - a[0], b[1] - a[1]);
+    var n = cols + 1, N = n * (rows + 1), best = S, score = settled(px, S, cols, rows), cur = S;
+    [[0.44, 0.5, 1], [0.2, 0.3, 1], [0.16, 0.2], [0.13, 0.12], [0.12, 0.1]].forEach(function (pass) {
+      var obs = [], i, j, k;
+      function take(u0, v0, u1, v1) {
+        var e = probeEdge(px, cur, u0, v0, u1, v1, pass[0]), h = e.hits; if (e.share < 0.6) return;
+        // The line may slope across the edge: use the slope most pairs of hits agree on.
+        var sl = [], x, y; for (x = 0; x < h.length; x++) for (y = x + 3; y < h.length; y++) sl.push((h[y].off - h[x].off) / (h[y].f - h[x].f));
+        var m = median(sl), c = median(h.map(function (q) { return q.off - m * q.f; })), ok = h.filter(function (q) { return Math.abs(q.off - m * q.f - c) < 0.03 * pitch + 0.7; });
+        if (Math.abs(m) > 0.3 * pitch || ok.length < 7 || ok.length < h.length * 0.65) return;
+        var edge = (u0 === u1 ? u0 % cols : v0 % rows) === 0, A = v0 * n + u0, B = v1 * n + u1;
+        [0.15, 0.5, 0.85].forEach(function (f) { obs.push({ A: A, B: B, f: f, nx: e.nx, ny: e.ny, off: c + m * f, w: (edge ? 0.3 : 1) * ok.length / 13 }); });
+      }
+      if (pass[2]) [true, false].forEach(function (across) {
+        traceAll(px, cur, across, cols, rows, pass[0]).forEach(function (L, line) {
+          L.path.forEach(function (o, s) {
+            if (L.hit[s] < 0.03) return;
+            var f = (s + 0.5) / L.per, e = f | 0, A = across ? line * n + e : e * n + line, B = across ? A + 1 : A + n;
+            var p = across ? at(cur, f, line - 0.5) : at(cur, line - 0.5, f), q = across ? at(cur, f, line + 0.5) : at(cur, line + 0.5, f), l = Math.hypot(q[0] - p[0], q[1] - p[1]) || 1;
+            obs.push({ A: A, B: B, f: f - e, nx: (q[0] - p[0]) / l, ny: (q[1] - p[1]) / l, off: o * l, w: 0.3 * Math.min(1, L.hit[s] / 0.1) * (line % (across ? rows : cols) ? 1 : 0.3) });
+          });
+        });
+      });
+      else {
+        for (j = 0; j <= rows; j++) for (i = 0; i < cols; i++) take(i, j, i + 1, j);
+        for (i = 0; i <= cols; i++) for (j = 0; j < rows; j++) take(i, j, i, j + 1);
+      }
+      if (obs.length < 36) return;
+      var old = cur.mesh || { dx: new Array(N).fill(0), dy: new Array(N).fill(0) }, sol = null;
+      for (var round = 0; round < 4; round++) {
+        var M = [], r = new Array(2 * N).fill(0);
+        for (k = 0; k < 2 * N; k++) { M.push(new Array(2 * N).fill(0)); M[k][k] = 1e-4; }
+        obs.forEach(function (o) {
+          var id = [o.A, o.B, o.A + N, o.B + N], g = [o.nx * (1 - o.f), o.nx * o.f, o.ny * (1 - o.f), o.ny * o.f];
+          var y = o.off + g[0] * old.dx[o.A] + g[1] * old.dx[o.B] + g[2] * old.dy[o.A] + g[3] * old.dy[o.B], w = o.w;
+          if (sol) { var d = (g[0] * sol[id[0]] + g[1] * sol[id[1]] + g[2] * sol[id[2]] + g[3] * sol[id[3]] - y) / ((pass[2] ? 0.08 : 0.05) * pitch); w /= Math.pow(1 + d * d, 2); }
+          for (var p = 0; p < 4; p++) { r[id[p]] += w * g[p] * y; for (var q = 0; q < 4; q++) M[id[p]][id[q]] += w * g[p] * g[q]; }
+        });
+        var smooth = function (ids, c, w) { for (var z = 0; z < 2; z++) for (var p = 0; p < ids.length; p++) for (var q = 0; q < ids.length; q++) M[ids[p] + z * N][ids[q] + z * N] += w * c[p] * c[q]; };
+        for (j = 0; j <= rows; j++) for (i = 0; i <= cols; i++) {
+          k = j * n + i;
+          if (i > 0 && i < cols) smooth([k - 1, k, k + 1], [1, -2, 1], pass[1]);
+          if (j > 0 && j < rows) smooth([k - n, k, k + n], [1, -2, 1], pass[1]);
+          if (i < cols && j < rows) smooth([k, k + 1, k + n, k + n + 1], [1, -1, -1, 1], pass[1] * 0.5);
+          // A faint pull to stay level, so blank stretches do not run away with the trend.
+          if (i < cols) smooth([k, k + 1], [1, -1], 0.03);
+          if (j < rows) smooth([k, k + n], [1, -1], 0.03);
+        }
+        sol = solve(M, r);
+      }
+      cur = { coef: S.coef, deg: S.deg, frame: S.frame, mesh: { cols: cols, rows: rows, dx: sol.slice(0, N), dy: sol.slice(N) } };
+      if (!sane(cur, cols, rows)) { cur = best; return; }
+      var now = settled(px, cur, cols, rows); if (now > score) { score = now; best = cur; }
+    });
+    return best;
+  }
+  // Share of edges whose printed line runs right along the grid, not merely near it.
+  function settled(px, S, cols, rows) {
+    var hit = 0, tot = 0, i, j;
+    function one(u0, v0, u1, v1) {
+      tot++; var e = probeEdge(px, S, u0, v0, u1, v1, 0.12), p = at(S, u0, v0), q = at(S, u1, v1), L = Math.hypot(q[0] - p[0], q[1] - p[1]);
+      if (e.share < 0.6) return;
+      var off = median(e.hits.map(function (h) { return Math.abs(h.off); })) / L; hit += Math.max(0, 1 - off / 0.08);
+    }
+    for (j = 1; j < rows; j++) for (i = 0; i < cols; i++) one(i, j, i + 1, j);
+    for (j = 0; j < rows; j++) for (i = 1; i < cols; i++) one(i, j, i, j + 1);
+    return hit / tot;
+  }
+  function sane(S, cols, rows) { // no square may fold over or shrink to a sliver
+    var A = [], mid;
+    for (var j = 0; j < rows; j++) for (var i = 0; i < cols; i++) { var a = at(S, i, j), b = at(S, i + 1, j), c = at(S, i + 1, j + 1), d = at(S, i, j + 1); A.push(((c[0] - a[0]) * (d[1] - b[1]) - (c[1] - a[1]) * (d[0] - b[0])) / 2); }
+    mid = median(A); return A.every(function (x) { return x > mid * 0.3 && x < mid * 2.5; });
   }
 
   function shift(S, du, dv, cols, rows) { // re-origin the surface
@@ -519,12 +651,13 @@
     quick = false;
     all = all.filter(function (a) { return a.fit >= Math.max(0.5, top * 0.85); });
     var pick = all[all.length - 1]; if (!pick) return null;
-    pick.fit = agreement(px, pick.S, pick.cols, pick.rows); if (pick.fit < 0.6) return null;
+    pick.fit = agreement(px, pick.S, pick.cols, pick.rows); if (pick.fit < 0.5) return null;
     // Outer lines are very thick, so settle the shape mostly on the inner ones and keep the best try.
     if (pick.cols >= 5) [0.32, 0.26, 0.2].forEach(function (reach) {
       var S = snap(px, pick.S, pick.cols, pick.rows, [{ reach: reach, deg: 3 }, { reach: reach * 0.7, deg: 3 }, { reach: 0.12, deg: 3 }, { reach: 0.1, deg: 3 }], 0.05), fit = agreement(px, S, pick.cols, pick.rows);
       if (fit > pick.fit) { pick.S = S; pick.fit = fit; }
     });
+    pick.S = follow(px, pick.S, pick.cols, pick.rows); pick.fit = agreement(px, pick.S, pick.cols, pick.rows);
     return pick;
   }
 
@@ -546,6 +679,7 @@
     });
     if (!list.some(function (G) { return G.kind === 'notes' && G.fit > 0.9; })) {
       lattices(img).forEach(function (G) {
+        G.S = follow(px, G.S, G.cols, G.rows);
         G.fit = agreement(px, G.S, G.cols, G.rows); G.read = readGrid(img, g, G.S, G.cols, G.rows); G.kind = G.read.kind;
         var b = box(G); G.area = (b[2] - b[0]) * (b[3] - b[1]); if (G.fit > (G.kind === 'notes' ? 0.4 : 0.6)) list.push(G);
       });
@@ -655,7 +789,10 @@
   }
   function fromCorners(img, q, cols, rows, useSnap) {
     var deg = Math.min(cols, rows) >= 4 ? 3 : 2, S = quadSurface(q, cols, rows);
-    if (useSnap !== false) S = snap(sampler(grayOf(img), img.width, img.height), S, cols, rows, [{ reach: 0.35, deg: 2 }, { reach: 0.22, deg: deg }, { reach: 0.13, deg: deg }]);
+    if (useSnap !== false) {
+      var px = sampler(grayOf(img), img.width, img.height);
+      S = follow(px, snap(px, S, cols, rows, [{ reach: 0.35, deg: 2 }, { reach: 0.22, deg: deg }, { reach: 0.13, deg: deg }]), cols, rows);
+    }
     return { S: S, cols: cols, rows: rows };
   }
   function corners(G) { return [at(G.S, 0, 0), at(G.S, G.cols, 0), at(G.S, G.cols, G.rows), at(G.S, 0, G.rows)]; }
@@ -666,12 +803,19 @@
   function handle(m) {
     if (m.img) photo = m.img;
     if (m.type === 'detect') return detect(photo).map(function (G) { return pack(G, G.read); });
+    if (m.type === 'straighten') return straighten(photo, m.cols, m.rows, m.size);
     if (m.type === 'flatten') return flatten(photo, m.grid, m.size);
     var G = fromCorners(photo, m.corners, m.cols, m.rows, m.snap);
     G.read = read(photo, G);
     var N = knownNotes; // still use the notes grid when the person adjusts the map by hand
     if (N && G.read.kind === 'picture' && N.cols === G.cols && N.rows === G.rows && alike(G.read.cells, N.read.cells) > 0.75) checkAgainst(G, N);
     return pack(G, G.read);
+  }
+  // Straighten the flat picture of a saved puzzle, whose photo is no longer to hand.
+  function straighten(img, cols, rows, size) {
+    var px = sampler(grayOf(img), img.width, img.height), W = img.width, H = img.height, S = quadSurface([[0, 0], [W, 0], [W, H], [0, H]], cols, rows);
+    var T = follow(px, S, cols, rows); if (T === S) return null;
+    return flatten(img, { S: T, cols: cols, rows: rows }, size);
   }
   // Redraw a (possibly bowed) grid as a flat picture with square cells of `size` pixels.
   function flatten(img, G, size) {
@@ -704,5 +848,5 @@
     };
   }
 
-  root.GridScan = { handle: handle, detect: detect, fromCorners: fromCorners, corners: corners, read: read, at: at };
+  root.GridScan = { handle: handle, detect: detect, fromCorners: fromCorners, corners: corners, read: read, at: at, flatten: flatten };
 })(typeof module !== 'undefined' && module.exports ? module.exports : (typeof self !== 'undefined' ? self : this));

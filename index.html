@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <title>Murdoko</title>
-<meta name="claude:search" content="A phone and tablet app for grid deduction puzzles. Photograph a printed puzzle, check the squares it read, see its rooms in colour, then place a letter to cross out the rest of its row and column. Includes letters pencilled against a row or column, notes, crosses, undo and saved puzzles, on a plum and lilac board.">
+<meta name="claude:search" content="A phone and tablet app for grid deduction puzzles. Photograph a printed puzzle, even on a curved page, check the squares it read, see its rooms in colour, then place a letter to cross out the rest of its row and column. Includes letters pencilled against a row or column, notes, crosses, undo and saved puzzles, on a plum and lilac board.">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="theme-color" content="#3a2151">
 <link rel="manifest" href="manifest.webmanifest">
@@ -30,7 +30,7 @@
     <ul id="saved"></ul>
     <p id="none">Nothing saved yet. Puzzles you scan are kept on this device.</p>
     <button id="blank" class="link" type="button">Start from a blank grid</button>
-    <p class="tip">Version 3</p>
+    <p class="tip">Version 4</p>
   </section>
 </main>
 
@@ -68,7 +68,7 @@
       <label id="nameRow" hidden><span>Room name</span><input id="roomName" maxlength="24" autocomplete="off" autocapitalize="words" enterkeyhint="done"></label>
       <div id="rooms" class="tray"></div>
       <div class="row small" id="extras">
-        <button id="view" type="button">Plain view</button><button id="zoom" type="button">Zoom in</button><button id="letters" type="button">Letters</button><button id="clear" type="button">Clear</button>
+        <button id="straight" type="button" hidden>Straighten picture</button><button id="view" type="button">Plain view</button><button id="zoom" type="button">Zoom in</button><button id="letters" type="button">Letters</button><button id="clear" type="button">Clear</button>
       </div>
       <div id="picker" class="tray" hidden></div>
     </div>

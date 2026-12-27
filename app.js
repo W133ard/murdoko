@@ -9,7 +9,8 @@
  *     letters: ['A','B',...,'V'],  placed: { A: cellIndex },
  *     crosses: { cellIndex: 1 },   notes: { cellIndex: 'AC' },
  *     hints:   { c: { column: 'GK' }, r: { row: 'H' } }      letters that could be somewhere in that line
- *     picture: data URL of the flattened map, or '' }
+ *     picture: data URL of the flattened map, or '',
+ *     bent:    the picture as first saved, kept only after Straighten picture so it can be put back }
  */
 (function () {
   'use strict';
@@ -252,13 +253,14 @@
       e.preventDefault(); p[0] += d[0]; p[1] += d[1]; put(); clearTimeout(drag.t); drag.t = setTimeout(reread, 700);
     });
   }
+  function jpeg(f) { var c = document.createElement('canvas'); c.width = f.width; c.height = f.height; var x = c.getContext('2d'), d = x.createImageData(f.width, f.height); d.data.set(f.data); x.putImageData(d, 0, 0); return c.toDataURL('image/jpeg', 0.86); }
   $('use').addEventListener('click', function () {
     var g = scan.grid, pic = g.kind === 'picture' ? g : null, token = ++scan.token;
     busy('Preparing the board');
     (pic ? run({ type: 'flatten', grid: { S: pic.S, cols: pic.cols, rows: pic.rows }, size: Math.min(96, Math.floor(1200 / Math.max(pic.cols, pic.rows))) }) : Promise.resolve(null)).then(function (f) {
       if (token !== scan.token) return;
       var url = '';
-      if (f) { var c = document.createElement('canvas'); c.width = f.width; c.height = f.height; var x = c.getContext('2d'), d = x.createImageData(f.width, f.height); d.data.set(f.data); x.putImageData(d, 0, 0); url = c.toDataURL('image/jpeg', 0.86); }
+      if (f) url = jpeg(f);
       var p = newPuzzle(g.cols, g.rows, g.cells.map(function (q) { return q.state; }), { h: g.walls.h, v: g.walls.v }, url);
       unsure = {}; g.cells.forEach(function (q, k) { if (!g.checked && q.sure < 0.35 && q.state !== 'outside') unsure[k] = 1; });
       busy(''); play(p, g.kind === 'picture' && !g.checked ? 'edit' : 'place', true);
@@ -307,8 +309,9 @@
     P.cells.forEach(function (_, k) {
       var c = box(el('button', 'c'), gut + (k % P.cols) * s, top + (k / P.cols | 0) * s, s, s); c.type = 'button'; c.dataset.k = k; B.appendChild(c); nodes.push(c);
     });
+    B.appendChild(box(el('div', 'bands'), gut, top, s * P.cols, s * P.rows));
     var svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg'); box(svg, gut, top, s * P.cols, s * P.rows); svg.setAttribute('viewBox', '0 0 ' + P.cols + ' ' + P.rows);
-    [['casing', '.16'], ['walls', '.09']].forEach(function (q) {
+    [['casing', '.16'], ['walls', '.09'], ['litcase', '.2'], ['litline', '.12']].forEach(function (q) {
       var path = document.createElementNS('http://www.w3.org/2000/svg', 'path'); path.setAttribute('id', q[0]); path.setAttribute('fill', 'none'); path.setAttribute('stroke-linecap', 'square'); path.setAttribute('stroke-width', Math.min(q[1], q[1] * 48 / s)); svg.appendChild(path);
     });
     B.appendChild(svg); B.appendChild(el('div', 'tags')); B.lastChild.style.cssText = 'left:' + gut + 'px;top:' + top + 'px'; B.lastChild.dataset.s = s;
@@ -325,6 +328,18 @@
       if ((!cs.length || cs.indexOf(k % P.cols) >= 0) && (!rs.length || rs.indexOf(k / P.cols | 0) >= 0)) out[k] = 1;
     });
     return out;
+  }
+  // Rows and columns with a letter pencilled against them stay marked, whichever letter is chosen, until one is placed there.
+  function bands(fixed) {
+    var box = document.querySelector('.bands'); box.textContent = ''; if (mode === 'edit') return;
+    ['c', 'r'].forEach(function (z) {
+      Object.keys(P.hints[z]).forEach(function (n) {
+        if (!P.hints[z][n] || fixed[z][n]) return;
+        var b = el('div', 'band-' + z + (P.hints[z][n].indexOf(letter) >= 0 && P.placed[letter] === undefined ? ' now' : '')), at = 100 * n / (z === 'c' ? P.cols : P.rows) + '%', size = 100 / (z === 'c' ? P.cols : P.rows) + '%';
+        if (z === 'c') { b.style.left = at; b.style.width = size; } else { b.style.top = at; b.style.height = size; }
+        box.appendChild(b);
+      });
+    });
   }
   function lines(kind, l) { return Object.keys(P.hints[kind]).filter(function (n) { return P.hints[kind][n].indexOf(l) >= 0; }).map(Number); }
   function toggle(map, key, l) { var s = map[key] || ''; s = s.indexOf(l) >= 0 ? s.replace(l, '') : (s + l).split('').sort().join(''); if (s) map[key] = s; else delete map[key]; }
@@ -359,7 +374,15 @@
     for (j = 0; j <= P.rows; j++) for (i = 0; i < P.cols; i++) if (P.walls.h[j][i]) d += 'M' + i + ' ' + j + 'h1';
     for (j = 0; j < P.rows; j++) for (i = 0; i <= P.cols; i++) if (P.walls.v[j][i]) d += 'M' + i + ' ' + j + 'v1';
     $('walls').setAttribute('d', d); $('casing').setAttribute('d', d); $('casing').setAttribute('stroke', pic ? '#fff' : 'none'); $('walls').setAttribute('stroke', pic ? '#1b1224' : getComputedStyle(document.documentElement).getPropertyValue('--ink'));
-    tags();
+    // The chosen room gets its own outline, on top of everything else.
+    var o = '';
+    if (lit >= 0) P.rooms.forEach(function (r, k) {
+      if (r !== lit) return; var i = k % P.cols, j = k / P.cols | 0;
+      if (!j || P.rooms[k - P.cols] !== lit) o += 'M' + i + ' ' + j + 'h1'; if (j === P.rows - 1 || P.rooms[k + P.cols] !== lit) o += 'M' + i + ' ' + (j + 1) + 'h1';
+      if (!i || P.rooms[k - 1] !== lit) o += 'M' + i + ' ' + j + 'v1'; if (i === P.cols - 1 || P.rooms[k + 1] !== lit) o += 'M' + (i + 1) + ' ' + j + 'v1';
+    });
+    $('litcase').setAttribute('d', o); $('litline').setAttribute('d', o);
+    bands(fixed); tags();
     // panel
     $('undo').disabled = !past.length; $('redo').disabled = !future.length;
     document.querySelectorAll('#modes button').forEach(function (b) { var on = b.dataset.mode === mode; b.className = on ? 'on' : ''; b.setAttribute('aria-pressed', on); });
@@ -377,6 +400,7 @@
     $('paints').textContent = '';
     PAINTS.forEach(function (q) { var b = el('button', q[0] === paint ? 'on' : '', q[1]); b.type = 'button'; b.setAttribute('aria-pressed', q[0] === paint); b.addEventListener('click', function () { paint = q[0]; paintAll(); }); $('paints').appendChild(b); });
     roomPanel(tint);
+    $('straight').hidden = !P.picture || mode !== 'edit'; $('straight').textContent = P.bent ? 'Undo straighten' : 'Straighten picture';
     $('view').hidden = !P.picture; $('view').textContent = plain ? 'Picture view' : 'Plain view'; $('zoom').textContent = zoom > 1 ? 'Fit board' : 'Zoom in';
     if (!$('picker').hidden) picker();
   }
@@ -487,11 +511,11 @@
     if (editing && list.indexOf(room) < 0) list.push(room);
     box.appendChild(el('h2', '', editing ? 'Which room?' : 'Rooms'));
     list.forEach(function (r) {
-      var free = 0; P.cells.forEach(function (st, k) { if (P.rooms[k] === r && (st === 'open' || st === 'object') && !P.crosses[k] && !taken(k) && !P.letters.some(function (l) { return P.placed[l] === k; })) free++; });
+      var free = 0, size = 0; P.cells.forEach(function (st, k) { if (P.rooms[k] === r) size++; if (P.rooms[k] === r && (st === 'open' || st === 'object') && !P.crosses[k] && !taken(k) && !P.letters.some(function (l) { return P.placed[l] === k; })) free++; });
       var here = P.letters.filter(function (l) { return P.placed[l] !== undefined && P.rooms[P.placed[l]] === r; });
       var on = editing ? r === room : r === lit, b = el('button', on ? 'on' : ''), d = el('i'); b.type = 'button'; b.setAttribute('aria-pressed', on);
       d.style.background = tint[r] || '#fff'; b.appendChild(d); b.appendChild(el('span', '', roomName(r)));
-      if (!editing) b.appendChild(el('small', '', (here.length ? here.join(' ') + ', ' : '') + free + ' free'));
+      if (!editing) b.appendChild(el('small', '', (here.length ? here.join(' ') + ', ' : '') + free + ' of ' + size + ' free'));
       b.addEventListener('click', function () { if (editing) room = r; else lit = lit === r ? -1 : r; paintAll(); }); box.appendChild(b);
     });
     if (editing) { var add = el('button', '', '+ New room'); add.type = 'button'; add.addEventListener('click', function () { var u = roomList(); room = 0; while (u.indexOf(room) >= 0) room++; delete P.names[room]; paintAll(); }); box.appendChild(add); }
@@ -500,6 +524,21 @@
   $('roomName').addEventListener('change', function () { var t = this.value.trim(); this.blur(); change(function () { if (t) P.names[room] = t; else delete P.names[room]; }); });
 
   $('view').addEventListener('click', function () { plain = !plain; paintAll(); });
+  $('straight').addEventListener('click', function () {
+    var p = P, btn = this;
+    function done(url, bent) { p.picture = url; if (bent) p.bent = bent; else delete p.bent; save(p); if (P === p && !$('play').hidden) { build(); paintAll(); } }
+    if (p.bent) return done(p.bent);
+    var im = new Image(); btn.disabled = true; toast('Straightening the picture');
+    im.onload = function () {
+      var c = document.createElement('canvas'), x = c.getContext('2d'); c.width = im.naturalWidth; c.height = im.naturalHeight; x.drawImage(im, 0, 0);
+      run({ type: 'straighten', img: x.getImageData(0, 0, c.width, c.height), cols: p.cols, rows: p.rows, size: Math.round(c.width / p.cols) }).then(function (f) {
+        btn.disabled = false; if (!f) return toast('The picture already sits on the grid as well as it can.');
+        done(jpeg(f), p.picture); toast('Picture straightened. If it looks worse, tap Undo straighten.');
+      }).catch(function () { btn.disabled = false; toast('Could not straighten this picture. Try scanning the page again.'); });
+    };
+    im.onerror = function () { btn.disabled = false; toast('Could not open the saved picture.'); };
+    im.src = p.picture;
+  });
   $('zoom').addEventListener('click', function () { zoom = zoom > 1 ? 1 : 1.8; build(); paintAll(); });
   $('clear').addEventListener('click', function () { ask('Clear all letters, notes and crosses? The grid itself stays, and Undo brings them back.', 'Clear').then(function (y) { if (y) change(function () { P.placed = {}; P.crosses = {}; P.notes = {}; P.hints = { c: {}, r: {} }; }); }); });
   $('letters').addEventListener('click', function () { $('picker').hidden = !$('picker').hidden; paintAll(); });
