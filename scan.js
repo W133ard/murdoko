@@ -556,7 +556,7 @@
     for (i = 0; i < cols; i++) { rim.push(hE[0][i].weight, hE[rows][i].weight); }
     for (j = 0; j < rows; j++) { rim.push(vE[j][0].weight, vE[j][cols].weight); }
     rim = median(rim.filter(function (x) { return x > 0; }));
-    var s = all.sort(num), best = 0, cut = rim * 0.6;
+    var s = all.sort(num), best = 0.12, cut = rim * 0.6; // smaller gaps are only noise
     for (var k = 1; k < s.length; k++) {
       var mid = (s[k] + s[k - 1]) / 2;
       if (mid > rim * 0.22 && mid < rim * 0.75 && (s[k] - s[k - 1]) / mid > best) { best = (s[k] - s[k - 1]) / mid; cut = mid; }
@@ -640,16 +640,21 @@
     return hit / tot;
   }
   function sizeUp(px, q) {
-    var all = []; quick = true;
+    var all = [], len = function (a, b) { return Math.hypot(q[a][0] - q[b][0], q[a][1] - q[b][1]); }; quick = true;
+    // Most maps are square, but some have a row or column to spare. Squares stay square, so the outline says which to try.
+    var shape = (len(0, 1) + len(3, 2)) / (len(0, 3) + len(1, 2)), odd = Math.abs(Math.log(shape));
     for (var n = 3; n <= 16; n++) {
-      var S = quadSurface(q, n, n);
-      if (Math.hypot(q[1][0] - q[0][0], q[1][1] - q[0][1]) / n < 16) break;
-      S = snap(px, S, n, n, [{ reach: 0.3, deg: 2 }, { reach: 0.18, deg: n >= 5 ? 3 : 2 }, { reach: 0.12, deg: n >= 5 ? 3 : 2 }]);
-      all.push({ S: S, cols: n, rows: n, fit: agreement(px, S, n, n) });
+      if (len(0, 1) / n < 16) break;
+      for (var m = Math.max(3, n - 4); m <= Math.min(16, n + 4); m++) {
+        if (m !== n && (odd < 0.06 || Math.abs(Math.log(shape * m / n)) > Math.min(0.16, odd))) continue;
+        var few = Math.min(n, m), S = snap(px, quadSurface(q, n, m), n, m, [{ reach: 0.3, deg: 2 }, { reach: 0.18, deg: few >= 5 ? 3 : 2 }, { reach: 0.12, deg: few >= 5 ? 3 : 2 }]);
+        all.push({ S: S, cols: n, rows: m, fit: agreement(px, S, n, m) });
+      }
     }
     var top = Math.max.apply(null, all.map(function (a) { return a.fit; }));
     quick = false;
     all = all.filter(function (a) { return a.fit >= Math.max(0.5, top * 0.85); });
+    all.sort(function (a, b) { return a.cols * a.rows - b.cols * b.rows || a.fit - b.fit; });
     var pick = all[all.length - 1]; if (!pick) return null;
     pick.fit = agreement(px, pick.S, pick.cols, pick.rows); if (pick.fit < 0.5) return null;
     // Outer lines are very thick, so settle the shape mostly on the inner ones and keep the best try.
@@ -795,6 +800,27 @@
     }
     return { S: S, cols: cols, rows: rows };
   }
+  /* One more or one fewer column or row. The scan may have missed (or invented) one at either edge, or have
+     miscounted inside the same outline, so try all three and keep the one that best fits the printed lines. */
+  function resize(img, G, cols, rows) {
+    var px = sampler(grayOf(img), img.width, img.height), dc = cols - G.cols, dr = rows - G.rows, tries = [fromCorners(img, corners(G), cols, rows)], best = null;
+    [0, 1].forEach(function (before) {
+      var S = shift(G.S, before ? -dc : 0, before ? -dr : 0, cols, rows), deg = Math.min(cols, rows) >= 4 ? 3 : 2;
+      tries.push({ S: follow(px, snap(px, S, cols, rows, [{ reach: 0.2, deg: deg }, { reach: 0.12, deg: deg }]), cols, rows), cols: cols, rows: rows });
+    });
+    tries.forEach(function (T) {
+      var out = corners(T).some(function (p) { return p[0] < -4 || p[1] < -4 || p[0] > img.width + 4 || p[1] > img.height + 4; });
+      T.fit = out || !sane(T.S, cols, rows) ? -1 : agreement(px, T.S, cols, rows) + 0.3 * outline(px, T.S, cols, rows); if (!best || T.fit > best.fit + 0.01) best = T;
+    });
+    return best;
+  }
+  function outline(px, S, cols, rows) { // share of the outer edge that has a printed line
+    var hit = 0, k;
+    function one(a, b, c, d) { if (isLine(probeEdge(px, S, a, b, c, d, 0.12), S)) hit++; }
+    for (k = 0; k < cols; k++) { one(k, 0, k + 1, 0); one(k, rows, k + 1, rows); }
+    for (k = 0; k < rows; k++) { one(0, k, 0, k + 1); one(cols, k, cols, k + 1); }
+    return hit / (2 * (cols + rows));
+  }
   function corners(G) { return [at(G.S, 0, 0), at(G.S, G.cols, 0), at(G.S, G.cols, G.rows), at(G.S, 0, G.rows)]; }
   function read(img, G) { return readGrid(img, grayOf(img), G.S, G.cols, G.rows); }
 
@@ -805,7 +831,7 @@
     if (m.type === 'detect') return detect(photo).map(function (G) { return pack(G, G.read); });
     if (m.type === 'straighten') return straighten(photo, m.cols, m.rows, m.size);
     if (m.type === 'flatten') return flatten(photo, m.grid, m.size);
-    var G = fromCorners(photo, m.corners, m.cols, m.rows, m.snap);
+    var G = m.type === 'resize' ? resize(photo, m.grid, m.cols, m.rows) : fromCorners(photo, m.corners, m.cols, m.rows, m.snap);
     G.read = read(photo, G);
     var N = knownNotes; // still use the notes grid when the person adjusts the map by hand
     if (N && G.read.kind === 'picture' && N.cols === G.cols && N.rows === G.rows && alike(G.read.cells, N.read.cells) > 0.75) checkAgainst(G, N);
@@ -836,10 +862,58 @@
     }
     return { width: W, height: H, data: out };
   }
+  /* A boat can cut the sea into pieces that no longer touch. Find pieces that look like one area: the same
+     colour, with a single other room lying between them. It is only a hint, because two different rooms can
+     share a floor, so the person is asked. Returns groups of squares, one square for each piece. */
+  function splitAreas(img, G, R) {
+    var cols = G.cols, rows = G.rows, n = cols * rows, id = new Array(n).fill(-1), sets = [], w = img.width, h = img.height, d = img.data, tone = [], k, a, b;
+    if ((G.kind || R.kind) !== 'picture') return [];
+    for (k = 0; k < n; k++) {
+      if (R.cells[k].state === 'outside' || id[k] >= 0) continue;
+      var todo = [k], set = []; id[k] = sets.length;
+      while (todo.length) {
+        var c = todo.pop(), i = c % cols, j = c / cols | 0; set.push(c);
+        [[i > 0, c - 1, R.walls.v[j][i]], [i < cols - 1, c + 1, R.walls.v[j][i + 1]], [j > 0, c - cols, R.walls.h[j][i]], [j < rows - 1, c + cols, R.walls.h[j + 1][i]]].forEach(function (q) {
+          if (q[0] && !q[2] && id[q[1]] < 0 && R.cells[q[1]].state !== 'outside') { id[q[1]] = id[c]; todo.push(q[1]); }
+        });
+      }
+      sets.push(set);
+    }
+    if (sets.length < 3 || sets.length > n / 3) return []; // too many to be a proper reading
+    for (k = 0; k < n; k++) { // floor colour of each square, leaving out its dark outlines
+      var pts = [], s = [0, 0, 0], N = 12;
+      for (a = 0; a < N; a++) for (b = 0; b < N; b++) {
+        var p = at(G.S, k % cols + 0.16 + 0.68 * a / (N - 1), (k / cols | 0) + 0.16 + 0.68 * b / (N - 1));
+        var o = (Math.max(0, Math.min(h - 1, Math.round(p[1]))) * w + Math.max(0, Math.min(w - 1, Math.round(p[0])))) * 4; pts.push([d[o] + 1, d[o + 1] + 1, d[o + 2] + 1]);
+      }
+      pts.sort(function (x, y) { return x[0] + x[1] + x[2] - y[0] - y[1] - y[2]; });
+      pts.slice(N * N * 0.4 | 0, N * N * 0.9 | 0).forEach(function (q) { s[0] += q[0]; s[1] += q[1]; s[2] += q[2]; });
+      tone.push([Math.log(s[0] / s[1]), Math.log(s[2] / s[1]), Math.log(s[1])]);
+    }
+    var light = function (k) { return tone[k][2]; }, cool = function (k) { return tone[k][1] - tone[k][0]; }, mid = median(tone.map(function (_, k) { return k; }).filter(function (k) { return id[k] >= 0; }).map(cool));
+    var lum = median(tone.map(function (t) { return t[2]; })), next = sets.map(function () { return {}; });
+    for (k = 0; k < n; k++) [k % cols ? k - 1 : -1, k - cols].forEach(function (q) { if (q >= 0 && id[q] >= 0 && id[k] >= 0 && id[q] !== id[k]) next[id[k]][id[q]] = next[id[q]][id[k]] = 1; });
+    function differ(A, B) { // compare the closest squares, because the light changes across the page
+      var pairs = [];
+      A.forEach(function (x) { B.forEach(function (y) { pairs.push([Math.hypot(x % cols - y % cols, (x / cols | 0) - (y / cols | 0)) + (R.cells[x].state === 'blocked' ? 2 : 0) + (R.cells[y].state === 'blocked' ? 2 : 0), x, y]); }); });
+      pairs.sort(function (x, y) { return x[0] - y[0]; }); pairs = pairs.slice(0, 5);
+      return median(pairs.map(function (q) { var x = tone[q[1]], y = tone[q[2]]; return Math.hypot(x[0] - y[0], x[1] - y[1]) + 0.25 * Math.abs(x[2] - y[2]); }));
+    }
+    var join = sets.map(function (_, k) { return k; });
+    for (a = 0; a < sets.length; a++) for (b = a + 1; b < sets.length; b++) {
+      if (next[a][b] || !Object.keys(next[a]).some(function (z) { return next[b][z]; })) continue;
+      if (median(sets[a].map(cool)) < mid - 0.03 || median(sets[b].map(cool)) < mid - 0.03) continue; // sand, wood and grass are not sea
+      if (Math.min(median(sets[a].map(light)), median(sets[b].map(light))) < lum - 0.8) continue; // nearly black: off the page
+      var df = differ(sets[a], sets[b]);
+      if (df < 0.07) { var was = join[b], now = join[a]; join = join.map(function (x) { return x === was ? now : x; }); }
+    }
+    // Bluest first, as that is most likely to be the sea.
+    return sets.map(function (s, g) { return g; }).sort(function (a, b) { return median(sets[b].map(cool)) - median(sets[a].map(cool)); }).map(function (g) { return sets.filter(function (_, k) { return join[k] === g; }).map(function (s) { return s[0]; }); }).filter(function (g) { return g.length > 1 && g.length < 5; });
+  }
   function pack(G, R) {
     var pts = [], i, j;
     for (j = 0; j <= G.rows; j++) for (i = 0; i <= G.cols; i++) pts.push(at(G.S, i, j));
-    return { cols: G.cols, rows: G.rows, S: G.S, pts: pts, kind: G.kind || R.kind, corners: corners(G), walls: R.walls, checked: !!G.checked, fit: G.fit || 0,
+    return { cols: G.cols, rows: G.rows, S: G.S, pts: pts, kind: G.kind || R.kind, corners: corners(G), walls: R.walls, checked: !!G.checked, fit: G.fit || 0, split: splitAreas(photo, G, R),
       cells: R.cells.map(function (c) { return { state: c.state, sure: c.sure }; }) };
   }
   if (typeof WorkerGlobalScope !== 'undefined' && typeof self !== 'undefined' && self instanceof WorkerGlobalScope) {

@@ -133,3 +133,7 @@ h2{font-size:21px;margin:28px 0 8px}
 #toast{position:fixed;left:12px;right:12px;bottom:18px;margin:0 auto;max-width:460px;background:#1b1224;color:#fff;border-radius:8px;padding:12px 16px;opacity:0;pointer-events:none;transition:opacity .15s;z-index:10;text-align:center}
 #toast.on{opacity:1}
 @media(min-width:820px){.cols{display:flex;align-items:flex-start;padding:16px}.cols>:first-child{flex:1 1 auto}.panel{width:340px;flex:none;padding-top:0;margin-left:16px}}
+#maybe{border:2px solid var(--mark);border-radius:8px;padding:10px 12px}
+#maybe .row{margin-top:8px}
+#join.on{background:var(--key);color:#fff}
+#sizeRow label{display:flex;align-items:center;justify-content:space-between;margin-top:10px}

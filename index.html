@@ -30,7 +30,7 @@
     <ul id="saved"></ul>
     <p id="none">Nothing saved yet. Puzzles you scan are kept on this device.</p>
     <button id="blank" class="link" type="button">Start from a blank grid</button>
-    <p class="tip">Version 4</p>
+    <p class="tip">Version 5</p>
   </section>
 </main>
 
@@ -45,7 +45,7 @@
         <div class="step"><span>Columns</span><button type="button" data-step="cols,-1" aria-label="Fewer columns">−</button><output id="nCols">6</output><button type="button" data-step="cols,1" aria-label="More columns">+</button></div>
         <div class="step"><span>Rows</span><button type="button" data-step="rows,-1" aria-label="Fewer rows">−</button><output id="nRows">6</output><button type="button" data-step="rows,1" aria-label="More rows">+</button></div>
       </div>
-      <p class="tip">Red lines should sit on the printed lines, blue lines should follow the rooms, and red dots mark blocked squares. If not, drag the four corners to the corners of the grid and set the size.</p>
+      <p class="tip">Red lines should sit on the printed lines, blue lines should follow the rooms, and red dots mark blocked squares. If a column or row is missing, tap + and it will be added at the edge where it fits. Grids do not have to be square. If the lines are still off, drag the four corners to the corners of the grid.</p>
     </div>
   </div>
 </main>
@@ -62,11 +62,13 @@
       <div class="seg" id="modes" role="group" aria-label="Tool">
         <button type="button" data-mode="place">Place</button><button type="button" data-mode="note">Note</button><button type="button" data-mode="cross">Cross ×</button><button type="button" data-mode="edit">Fix grid</button>
       </div>
+      <div id="maybe" hidden><p id="maybeText" role="status"></p><div class="row"><button id="maybeNo" type="button">Keep separate</button><button id="maybeYes" type="button" class="main">Join as one room</button></div></div>
       <p id="hint" role="status"></p>
       <div id="tray" class="tray"></div>
       <div id="paints" class="tray" hidden></div>
       <label id="nameRow" hidden><span>Room name</span><input id="roomName" maxlength="24" autocomplete="off" autocapitalize="words" enterkeyhint="done"></label>
       <div id="rooms" class="tray"></div>
+      <div class="row small" id="joinRow" hidden><button id="join" type="button"></button></div>
       <div class="row small" id="extras">
         <button id="straight" type="button" hidden>Straighten picture</button><button id="view" type="button">Plain view</button><button id="zoom" type="button">Zoom in</button><button id="letters" type="button">Letters</button><button id="clear" type="button">Clear</button>
       </div>
@@ -76,7 +78,7 @@
 </main>
 
 <div id="sheet" hidden><form id="sheetForm"><p id="sheetText"></p>
-  <label id="sizeRow">Squares each way <input id="sizeIn" type="number" min="3" max="20" value="9" inputmode="numeric"></label>
+  <div id="sizeRow"><label>Squares across <input id="sizeIn" type="number" min="3" max="20" value="9" inputmode="numeric"></label><label>Squares down <input id="sizeDown" type="number" min="3" max="20" value="9" inputmode="numeric"></label></div>
   <div class="row"><button type="button" id="sheetNo">Cancel</button><button type="submit" id="sheetYes" class="main">OK</button></div></form></div>
 <div id="toast" role="status" aria-live="polite"></div>
 
