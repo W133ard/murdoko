@@ -13,6 +13,8 @@
  *     frame:   { cols, rows, x, y }  only once rows or columns have been taken off: the picture still covers the
  *              grid as scanned (cols by rows), and the puzzle starts at column x, row y of it
  *     maybe:   [[0,2], ...]  room numbers the scan thinks are one room in pieces, until the person answers
+ *     clues:   { on: true, by: { A: { name, text } }, all: 'clue for everyone', check: ['B'] }  only once clues are turned on;
+ *              the text comes from a photo or the keyboard, so it is only ever shown as plain text
  *     picture: data URL of the flattened map, or '',
  *     bent:    the picture as first saved, kept only after Straighten picture so it can be put back }
  */
@@ -102,6 +104,14 @@
       map(p.placed) && Object.keys(p.placed).every(function (l) { return p.letters.indexOf(l) >= 0 && Number.isInteger(p.placed[l]) && p.placed[l] >= 0 && p.placed[l] < n; }) &&
       map(p.crosses) && map(p.notes) && (!p.hints || (map(p.hints) && map(p.hints.c) && map(p.hints.r))) && photo(p.picture) && photo(p.bent) &&
       (!p.maybe || (Array.isArray(p.maybe) && p.maybe.every(Array.isArray))) && (!p.frame || (map(p.frame) && [p.frame.cols, p.frame.rows, p.frame.x, p.frame.y].every(Number.isInteger)));
+  }
+
+  // Clues are an extra, so damaged ones are tidied or dropped and never stop a puzzle from opening.
+  function soundClues(c) {
+    var out = { on: !!(c && c.on), by: {}, all: '', check: [] }; if (!c || typeof c !== 'object') return null;
+    function text(t, n) { return typeof t === 'string' ? t.slice(0, n) : ''; }
+    Object.keys(c.by && typeof c.by === 'object' ? c.by : {}).forEach(function (l) { var q = c.by[l]; if (/^[A-Z]$/.test(l) && q && typeof q === 'object') out.by[l] = { name: text(q.name, 40), text: text(q.text, 400) }; });
+    out.all = text(c.all, 400); if (Array.isArray(c.check)) out.check = c.check.filter(function (l) { return /^[A-Z]$/.test(l); }); return out;
   }
 
   // ---------- home ----------
@@ -362,7 +372,8 @@
     if (!fresh) unsure = {};
     if (!p.hints) p.hints = { c: {}, r: {} }; // puzzles saved by version 1
     if (!p.rooms) { p.rooms = roomsFrom(p.cols, p.rows, p.cells, p.walls); p.names = {}; } // versions 1 and 2
-    room = 0; lit = -1; joining = false;
+    if (p.clues) { p.clues = soundClues(p.clues); if (!p.clues) delete p.clues; }
+    room = 0; lit = -1; joining = false; clueOpen = false;
     P = p; mode = m || 'place'; plain = false; zoom = 1; past = []; future = []; edges(p); letter = p.letters.filter(function (l) { return p.placed[l] === undefined; })[0] || p.letters[0];
     $('title').value = p.title; $('picker').hidden = true; save(p); show('play'); build(); paintAll();
   }
@@ -506,13 +517,14 @@
     $('hint').textContent = joining ? 'Now tap the room to join to ' + roomName(room) + ', on the board or in the list. They do not need to touch.' : mode === 'place' && !left ? 'Everyone is placed.' + (P.cols !== P.rows ? ' ' + spare(P.cols, P.rows) : '') : HINT[mode === 'edit' && paint === 'room' ? 'room' : mode] + (mode === 'edit' && paint !== 'room' && Object.keys(unsure).length ? ' Orange squares are the ones the scan was least sure of.' : '');
     $('tray').hidden = mode === 'cross' || mode === 'edit'; $('paints').hidden = mode !== 'edit';
     $('tray').textContent = '';
-    var todo = el('div', 'todo'), done = el('div', 'gone');
-    if (left) $('tray').appendChild(el('h2', '', 'Still to place: ' + left)); $('tray').appendChild(todo);
+    var todo = el('div', 'todo'), done = el('div', 'gone'), head = el('div', 'head');
+    if (left) head.appendChild(el('h2', '', 'Still to place: ' + left)); if (P.clues && P.clues.on) head.appendChild(clueButton()); if (head.firstChild) $('tray').appendChild(head); $('tray').appendChild(todo);
     if (left < P.letters.length) { done.appendChild(el('span', '', 'Placed')); $('tray').appendChild(done); }
     P.letters.forEach(function (l) {
       var b = el('button', l === letter ? 'on' : '', l); b.type = 'button'; b.setAttribute('aria-pressed', l === letter); b.setAttribute('aria-label', l + (P.placed[l] !== undefined ? ', placed' : ''));
       b.addEventListener('click', function () { letter = l; paintAll(); }); (P.placed[l] !== undefined ? done : todo).appendChild(b);
     });
+    clueCard();
     $('paints').textContent = '';
     PAINTS.forEach(function (q) { var b = el('button', q[0] === paint ? 'on' : '', q[1]); b.type = 'button'; b.setAttribute('aria-pressed', q[0] === paint); b.addEventListener('click', function () { paint = q[0]; joining = false; paintAll(); }); $('paints').appendChild(b); });
     roomPanel(tint);
@@ -684,6 +696,87 @@
     });
   }
   var rt; window.addEventListener('resize', function () { clearTimeout(rt); rt = setTimeout(function () { if (!$('play').hidden) { build(); paintAll(); } else if (!$('scan').hidden && scan.canvas) { fitStage(); draw(); } }, 120); });
+
+  // ---------- clues ----------
+  var clueOpen = false, reader = null, readTimer;
+  function clueButton() {
+    var b = el('button', 'ask' + (clueOpen ? ' on' : ''), '?'); b.type = 'button'; b.id = 'ask'; b.setAttribute('aria-pressed', clueOpen); b.setAttribute('aria-label', (clueOpen ? 'Hide' : 'Show') + ' the clue for ' + letter);
+    b.addEventListener('click', function () { clueOpen = !clueOpen; paintAll(); $('ask').focus(); }); return b;
+  }
+  function clueCard() { // takes the place of the hint, so the board never moves
+    var on = clueOpen && P.clues && P.clues.on && !$('tray').hidden, c = on && P.clues.by[letter]; $('clue').hidden = !on; $('hint').hidden = !!on; if (!on) return;
+    $('clueLetter').textContent = letter; $('clueName').textContent = (c && c.name) || 'Person ' + letter;
+    $('clueText').textContent = (c && c.text) || 'No clue for ' + letter + ' yet. Tap Edit to add it.'; $('clueText').className = c && c.text ? '' : 'none';
+    $('clueAll').textContent = P.clues.all ? 'For everyone: ' + P.clues.all : ''; $('clueAll').hidden = !P.clues.all;
+  }
+  function clueBusy(t, part) { $('clueBusy').hidden = !t; $('clueBusyText').textContent = t || ''; $('clueBusy').querySelector('i').style.width = Math.round((part || 0) * 100) + '%'; }
+  function stopReading() { clearTimeout(readTimer); if (reader) { reader.terminate(); reader = null; } clueBusy(''); }
+  function openClues() { if (!P.clues) P.clues = { on: false, by: {}, all: '', check: [] }; $('clueSaid').textContent = ''; clueSheet(); $('clueBox').hidden = false; $('clueBox').scrollTop = 0; $('clueOn').focus(); }
+  function closeClues() { stopReading(); $('clueBox').hidden = true; save(P); paintAll(); }
+  function clueSheet() {
+    var c = P.clues, box = $('clueRows'), any = !!c.all || Object.keys(c.by).length > 0; $('clueOn').checked = c.on; $('clueBody').hidden = !c.on; $('clueWipe').hidden = !any; box.textContent = '';
+    if (!$('clueSaid').textContent && !any) $('clueSaid').textContent = 'Take a photo of the page with the people and their clues, or type them in below. The photo is read on this device and not kept. The first time, the app downloads its text reader (up to 7 MB). After that it works offline.';
+    P.letters.forEach(function (l) {
+      var q = c.by[l] || { name: '', text: '' }, odd = c.check.indexOf(l) >= 0, row = el('div', 'person' + (odd ? ' odd' : '')), side = el('div'), n = el('input'), t = el('textarea'); row.appendChild(el('b', '', l));
+      n.type = 'text'; n.maxLength = 40; n.value = q.name; n.placeholder = 'Name'; n.autocomplete = 'off'; n.setAttribute('aria-label', 'Name of ' + l);
+      t.maxLength = 400; t.rows = 2; t.value = q.text; t.placeholder = 'Clue'; t.setAttribute('aria-label', 'Clue for ' + l);
+      function keep() {
+        var a = n.value.trim(), b = t.value.trim(); if (a || b) c.by[l] = { name: a, text: b }; else delete c.by[l];
+        c.check = c.check.filter(function (x) { return x !== l; }); row.className = 'person'; if (note) { note.remove(); note = null; } $('clueWipe').hidden = false; save(P);
+      }
+      n.addEventListener('change', keep); t.addEventListener('change', keep); t.addEventListener('input', function () { grow(t); });
+      side.appendChild(n); side.appendChild(t); var note = odd ? el('small', '', 'Hard to read. Please check it.') : null; if (note) side.appendChild(note); row.appendChild(side); box.appendChild(row); setTimeout(function () { grow(t); }, 0);
+    });
+    var last = el('div', 'person'), wrap = el('div'), a = el('textarea'); last.appendChild(el('b', 'every', 'All')); a.rows = 2; a.maxLength = 400; a.value = c.all; a.placeholder = 'A clue about everyone, if there is one'; a.setAttribute('aria-label', 'Clue about everyone');
+    a.addEventListener('change', function () { c.all = a.value.trim(); save(P); }); a.addEventListener('input', function () { grow(a); }); wrap.appendChild(a); last.appendChild(wrap); box.appendChild(last); setTimeout(function () { grow(a); }, 0);
+  }
+  function grow(t) { t.style.height = 'auto'; t.style.height = t.scrollHeight + 2 + 'px'; }
+  $('clues').addEventListener('click', openClues); $('clueEdit').addEventListener('click', openClues); $('clueDone').addEventListener('click', closeClues);
+  $('clueBox').addEventListener('keydown', function (e) { if (e.key === 'Escape') closeClues(); });
+  $('clueOn').addEventListener('change', function () { P.clues.on = this.checked; if (this.checked) clueOpen = true; else stopReading(); clueSheet(); save(P); });
+  $('clueWipe').addEventListener('click', function () { ask('Remove every clue from this puzzle?', 'Remove').then(function (y) { if (!y) return; P.clues.by = {}; P.clues.all = ''; P.clues.check = []; $('clueSaid').textContent = ''; save(P); clueSheet(); }); });
+  ['clueShoot', 'cluePick'].forEach(function (id) { $(id).addEventListener('change', function () { readClues(this); }); });
+  function readClues(input) {
+    var f = input.files && input.files[0], p = P; input.value = ''; if (!f) return;
+    stopReading(); $('clueSaid').textContent = ''; clueBusy('Opening the photo');
+    function fail(t) { stopReading(); $('clueSaid').textContent = t; }
+    var url = URL.createObjectURL(f), im = new Image();
+    im.onerror = function () { URL.revokeObjectURL(url); fail('That file could not be opened as a photo. JPEG or PNG works best.'); };
+    im.onload = function () {
+      if (!im.naturalWidth || !im.naturalHeight) return im.onerror();
+      var k = Math.min(2, 2800 / Math.max(im.naturalWidth, im.naturalHeight)), c = document.createElement('canvas'), x, img; c.width = Math.round(im.naturalWidth * k); c.height = Math.round(im.naturalHeight * k);
+      x = c.getContext('2d'); x.imageSmoothingQuality = 'high'; x.drawImage(im, 0, 0, c.width, c.height); URL.revokeObjectURL(url); img = x.getImageData(0, 0, c.width, c.height); c.width = c.height = 1;
+      if (P !== p || $('clueBox').hidden) return clueBusy('');
+      try { reader = new Worker('clues.js', { type: 'module' }); } catch (e) { return fail('This browser cannot read clues from a photo. You can still type them in below.'); }
+      clueBusy('Getting the text reader ready');
+      var mine = reader, late = function () { fail('Reading the page took too long. Try a closer, sharper photo, or type the clues in below.'); };
+      readTimer = setTimeout(late, 180000);
+      reader.onerror = function (e) { if (e.preventDefault) e.preventDefault(); if (reader === mine) fail('The text reader could not start in this browser. You can still type the clues in below.'); };
+      reader.onmessage = function (e) {
+        if (reader !== mine || P !== p) return; var m = e.data;
+        if (m.stage) return clueBusy('Reading the clues', m.part);
+        if (m.error) return fail('The text reader had a problem with this photo. Try another one, or type the clues in below.');
+        stopReading(); took(p, m.done);
+      };
+      function get(f) { return fetch(f).then(function (r) { if (!r.ok) throw new Error(f); return r.arrayBuffer(); }); }
+      function plain(b) { // the reading data travels as base64 text, as some hosts refuse file types they do not know
+        var t = atob(new TextDecoder().decode(b).replace(/\s+/g, '')), out = new Uint8Array(t.length); for (var i = 0; i < t.length; i++) out[i] = t.charCodeAt(i); return out.buffer;
+      }
+      Promise.all([get('tesseract-core.wasm'), get('reader-english.txt').then(plain)]).then(function (b) {
+        if (reader === mine) mine.postMessage({ img: { width: img.width, height: img.height, data: img.data }, letters: p.letters.slice(), wasm: b[0], model: b[1] }, [img.data.buffer, b[0], b[1]]);
+      }).catch(function () { if (reader === mine) fail('The text reader could not be downloaded. Connect to the internet once and try again, or type the clues in below.'); });
+    };
+    im.src = url;
+  }
+  function took(p, r) {
+    var got = Object.keys(r.clues), miss = p.letters.filter(function (l) { return !r.clues[l]; }), old = p.letters.some(function (l) { return p.clues.by[l] && r.clues[l]; });
+    if (!got.length) { $('clueSaid').textContent = 'No clues found in that photo. Get the whole clue page in the frame, flat, sharp and well lit.'; return; }
+    (old ? ask('Replace the clues already here with the ones just read?', 'Replace') : Promise.resolve(true)).then(function (y) {
+      if (!y || P !== p) return; got.forEach(function (l) { p.clues.by[l] = r.clues[l]; }); if (r.all) p.clues.all = r.all;
+      p.clues = soundClues(Object.assign({}, p.clues, { check: r.check.concat(p.clues.check.filter(function (l) { return !r.clues[l]; })) })); save(p);
+      $('clueSaid').textContent = 'Read ' + got.length + ' of ' + p.letters.length + ' clues.' + (miss.length ? ' Still missing: ' + miss.join(', ') + '.' : '') + ' Check them against the page, as small slips are likely. Tap any of them to correct it.'; clueSheet();
+    });
+  }
 
   // ---------- next puzzle, and saving a scan photo ----------
   $('nextShoot').addEventListener('click', function () { $('shoot').click(); });
