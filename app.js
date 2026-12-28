@@ -87,10 +87,29 @@
   $('sheetForm').addEventListener('submit', function (e) { e.preventDefault(); $('sheet').hidden = true; sheetDone(true); });
   $('sheetNo').addEventListener('click', function () { $('sheet').hidden = true; sheetDone(false); });
 
+  // Saved puzzles are checked before use, so a damaged one cannot stop the others from opening.
+  function sound(p) {
+    function map(o) { return !!o && typeof o === 'object' && !Array.isArray(o); }
+    function size(n) { return Number.isInteger(n) && n >= 3 && n <= 20; }
+    function grid(a, rows, cols) { return Array.isArray(a) && a.length === rows && a.every(function (r) { return Array.isArray(r) && r.length === cols; }); }
+    function photo(s) { return s === undefined || s === '' || (typeof s === 'string' && /^data:image\/(jpeg|png);base64,[A-Za-z0-9+/=]+$/.test(s)); }
+    if (!map(p) || typeof p.id !== 'string' || typeof p.title !== 'string' || !size(p.cols) || !size(p.rows)) return false;
+    var n = p.cols * p.rows, STATES = ['open', 'object', 'blocked', 'outside'];
+    return Array.isArray(p.cells) && p.cells.length === n && p.cells.every(function (c) { return STATES.indexOf(c) >= 0; }) &&
+      map(p.walls) && grid(p.walls.h, p.rows + 1, p.cols) && grid(p.walls.v, p.rows, p.cols + 1) &&
+      (!p.rooms || (Array.isArray(p.rooms) && p.rooms.length === n && p.rooms.every(Number.isInteger) && map(p.names))) &&
+      Array.isArray(p.letters) && p.letters.length > 0 && p.letters.every(function (l) { return /^[A-Z]$/.test(l); }) &&
+      map(p.placed) && Object.keys(p.placed).every(function (l) { return p.letters.indexOf(l) >= 0 && Number.isInteger(p.placed[l]) && p.placed[l] >= 0 && p.placed[l] < n; }) &&
+      map(p.crosses) && map(p.notes) && (!p.hints || (map(p.hints) && map(p.hints.c) && map(p.hints.r))) && photo(p.picture) && photo(p.bent) &&
+      (!p.maybe || (Array.isArray(p.maybe) && p.maybe.every(Array.isArray))) && (!p.frame || (map(p.frame) && [p.frame.cols, p.frame.rows, p.frame.x, p.frame.y].every(Number.isInteger)));
+  }
+
   // ---------- home ----------
   function home() {
     show('home');
     all().then(function (list) {
+      var bad = list.length; list = list.filter(sound); bad -= list.length;
+      if (bad) toast(bad === 1 ? 'One saved puzzle is damaged and is not shown.' : bad + ' saved puzzles are damaged and are not shown.');
       list.sort(function (a, b) { return b.made - a.made; });
       $('saved').textContent = ''; $('none').hidden = list.length > 0;
       list.forEach(function (p) {
@@ -201,6 +220,7 @@
     scan.found = []; scan.grid = null; scan.at = 0;
     im.onerror = function () { URL.revokeObjectURL(url); toast('That file could not be opened as a photo. JPEG or PNG works best.'); };
     im.onload = function () {
+      if (!im.naturalWidth || !im.naturalHeight) return im.onerror();
       var k = Math.min(1, 2000 / Math.max(im.naturalWidth, im.naturalHeight)), c = document.createElement('canvas');
       c.width = Math.round(im.naturalWidth * k); c.height = Math.round(im.naturalHeight * k);
       var x = c.getContext('2d'); x.imageSmoothingQuality = 'high'; x.drawImage(im, 0, 0, c.width, c.height); URL.revokeObjectURL(url);
