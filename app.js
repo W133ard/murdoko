@@ -10,6 +10,8 @@
  *     letters: ['A','B',...,'V'],  placed: { A: cellIndex },
  *     crosses: { cellIndex: 1 },   notes: { cellIndex: 'AC' },
  *     hints:   { c: { column: 'GK' }, r: { row: 'H' } }      letters that could be somewhere in that line
+ *     frame:   { cols, rows, x, y }  only once rows or columns have been taken off: the picture still covers the
+ *              grid as scanned (cols by rows), and the puzzle starts at column x, row y of it
  *     maybe:   [[0,2], ...]  room numbers the scan thinks are one room in pieces, until the person answers
  *     picture: data URL of the flattened map, or '',
  *     bent:    the picture as first saved, kept only after Straighten picture so it can be put back }
@@ -45,7 +47,32 @@
     store('readwrite', function (s) { return s.put(memory[p.id]); }).catch(function () { toast('Could not save. The device may be out of space.'); });
   }
   function all() { return db ? store('readonly', function (s) { return s.getAll(); }).catch(function () { return Object.values(memory); }) : Promise.resolve(Object.values(memory)); }
-  function remove(id) { delete memory[id]; return db ? store('readwrite', function (s) { return s.delete(id); }) : Promise.resolve(); }
+  // The last few scan photos are kept apart from the puzzles, so a scan that went wrong can be looked into.
+  var KEEP = 5, photoDb = null;
+  function openPhotos() {
+    return new Promise(function (ok) {
+      try {
+        var r = indexedDB.open('murdoko-photos', 1);
+        r.onupgradeneeded = function () { r.result.createObjectStore('photos', { keyPath: 'id' }); };
+        r.onsuccess = function () { photoDb = r.result; ok(); }; r.onerror = r.onblocked = function () { ok(); };
+      } catch (e) { ok(); }
+    });
+  }
+  function photos(mode, fn) { // never stops the puzzle itself from working
+    return new Promise(function (ok) {
+      if (!photoDb) return ok();
+      try { var t = photoDb.transaction('photos', mode), q = fn(t.objectStore('photos')); t.oncomplete = function () { ok(q && q.result); }; t.onerror = t.onabort = function () { ok(); }; } catch (e) { ok(); }
+    });
+  }
+  function keepPhoto(id, canvas) {
+    canvas.toBlob(function (b) {
+      if (b) photos('readwrite', function (s) {
+        s.put({ id: id, blob: b });
+        s.getAllKeys().onsuccess = function () { this.result.sort(function (a, b) { return b - a; }).slice(KEEP).forEach(function (k) { s.delete(k); }); };
+      });
+    }, 'image/jpeg', 0.88);
+  }
+  function remove(id) { delete memory[id]; photos('readwrite', function (s) { s.delete(id); }); return db ? store('readwrite', function (s) { return s.delete(id); }) : Promise.resolve(); }
 
   // ---------- small helpers ----------
   var toastTimer;
@@ -113,12 +140,36 @@
     for (j = 0; j < p.rows; j++) { v.push([]); for (i = 0; i <= p.cols; i++) v[j].push(r(i, j) !== r(i - 1, j) ? 1 : 0); }
     return { h: h, v: v };
   }
-  function newPuzzle(cols, rows, cells, walls, picture) {
-    var now = new Date(), n = Math.min(cols, rows), letters = [];
+  function people(n) {
+    var letters = [];
     // Nobody shares a row or column, so the shorter side sets how many people there are: A, B, C... and V for the victim.
     // On a 6 by 5 grid that is 5 people, and one column stays empty.
     for (var i = 0; i < n - 1; i++) letters.push(String.fromCharCode(65 + i));
-    letters.push('V');
+    letters.push('V'); return letters;
+  }
+  /* Take off rows and columns at the edges that are entirely 'not part of the grid', with everything pencilled
+     against them. One that is empty by design has open squares, so it always stays. Returns what went, or ''. */
+  function trim(p) {
+    var C = p.cols, x0 = C, x1 = -1, y0 = p.rows, y1 = -1;
+    p.cells.forEach(function (st, k) { if (st !== 'outside') { var i = k % C, j = k / C | 0; x0 = Math.min(x0, i); x1 = Math.max(x1, i); y0 = Math.min(y0, j); y1 = Math.max(y1, j); } });
+    var cols = x1 - x0 + 1, rows = y1 - y0 + 1, dc = C - cols, dr = p.rows - rows; if (cols < 3 || rows < 3 || !(dc || dr)) return '';
+    function to(k) { var i = k % C - x0, j = (k / C | 0) - y0; return i < 0 || j < 0 || i >= cols || j >= rows ? -1 : j * cols + i; }
+    function squares(a) { return a.filter(function (_, k) { return to(k) >= 0; }); }
+    function keyed(o, f) { var out = {}; Object.keys(o).forEach(function (k) { var q = f(+k); if (q >= 0) out[q] = o[k]; }); return out; }
+    var f = p.frame || { cols: C, rows: p.rows, x: 0, y: 0 }, was = people(Math.min(C, p.rows)), now = people(Math.min(cols, rows));
+    p.frame = { cols: f.cols, rows: f.rows, x: f.x + x0, y: f.y + y0 };
+    p.walls = { h: p.walls.h.slice(y0, y1 + 2).map(function (r) { return r.slice(x0, x1 + 1); }), v: p.walls.v.slice(y0, y1 + 1).map(function (r) { return r.slice(x0, x1 + 2); }) };
+    p.cells = squares(p.cells); p.rooms = squares(p.rooms); p.crosses = keyed(p.crosses, to); p.notes = keyed(p.notes, to);
+    Object.keys(p.placed).forEach(function (l) { var k = to(p.placed[l]); if (k < 0) delete p.placed[l]; else p.placed[l] = k; });
+    p.hints = { c: keyed(p.hints.c, function (n) { return n - x0 < cols ? n - x0 : -1; }), r: keyed(p.hints.r, function (n) { return n - y0 < rows ? n - y0 : -1; }) };
+    p.cols = cols; p.rows = rows;
+    // Fewer rows can mean fewer people, unless the letters were chosen by hand or the spare ones are in use.
+    var spare = was.filter(function (l) { return now.indexOf(l) < 0; }), used = JSON.stringify([p.placed, p.notes, p.hints]);
+    if (p.letters.join('') === was.join('') && !spare.some(function (l) { return used.indexOf(l) >= 0; })) p.letters = now;
+    return [dr && (dr === 1 ? 'a row' : dr + ' rows'), dc && (dc === 1 ? 'a column' : dc + ' columns')].filter(Boolean).join(' and ');
+  }
+  function newPuzzle(cols, rows, cells, walls, picture) {
+    var now = new Date(), letters = people(Math.min(cols, rows));
     return { v: 1, id: String(now.getTime()), title: 'Puzzle, ' + now.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' }), made: now.getTime(), cols: cols, rows: rows,
       cells: cells, walls: walls, rooms: roomsFrom(cols, rows, cells, walls), names: {}, letters: letters, placed: {}, crosses: {}, notes: {}, hints: { c: {}, r: {} }, picture: picture };
   }
@@ -272,6 +323,7 @@
       var p = newPuzzle(g.cols, g.rows, g.cells.map(function (q) { return q.state; }), { h: g.walls.h, v: g.walls.v }, url);
       p.maybe = (g.split || []).map(function (z) { return z.map(function (k) { return p.rooms[k]; }); });
       unsure = {}; g.cells.forEach(function (q, k) { if (!g.checked && q.sure < 0.35 && q.state !== 'outside') unsure[k] = 1; });
+      keepPhoto(p.id, scan.canvas);
       busy(''); play(p, g.kind === 'picture' && !g.checked ? 'edit' : 'place', true);
     }).catch(function () { busy(''); toast('Something went wrong preparing the board. Please try again.'); });
   });
@@ -291,7 +343,7 @@
     if (!p.hints) p.hints = { c: {}, r: {} }; // puzzles saved by version 1
     if (!p.rooms) { p.rooms = roomsFrom(p.cols, p.rows, p.cells, p.walls); p.names = {}; } // versions 1 and 2
     room = 0; lit = -1; joining = false;
-    P = p; mode = m || 'place'; plain = false; zoom = 1; past = []; future = []; letter = p.letters.filter(function (l) { return p.placed[l] === undefined; })[0] || p.letters[0];
+    P = p; mode = m || 'place'; plain = false; zoom = 1; past = []; future = []; edges(p); letter = p.letters.filter(function (l) { return p.placed[l] === undefined; })[0] || p.letters[0];
     $('title').value = p.title; $('picker').hidden = true; save(p); show('play'); build(); paintAll();
   }
   // The rooms to pick out on the board: the chosen one, or the pieces the scan is asking about.
@@ -319,9 +371,15 @@
   $('maybeYes').addEventListener('click', function () { var g = P.maybe[0]; join(g); lit = g[0]; paintAll(); toast('Joined. Undo puts them back.'); });
   $('maybeNo').addEventListener('click', function () { P.maybe.shift(); save(P); paintAll(); });
   $('join').addEventListener('click', function () { joining = !joining; paintAll(); });
-  function state() { return JSON.stringify([P.cells, P.walls, P.placed, P.crosses, P.notes, P.letters, P.hints, P.rooms, P.names, P.maybe || []]); }
-  function restore(s) { var a = JSON.parse(s); P.cells = a[0]; P.walls = a[1]; P.placed = a[2]; P.crosses = a[3]; P.notes = a[4]; P.letters = a[5]; P.hints = a[6]; P.rooms = a[7]; P.names = a[8]; P.maybe = a[9]; joining = false; if (P.letters.indexOf(letter) < 0) letter = P.letters[0]; }
-  function change(fn) { var b = state(); fn(); if (state() === b) return; past.push(b); if (past.length > 200) past.shift(); future = []; save(P); paintAll(); }
+  // Once for each puzzle, take off edge rows and columns with nothing printed in them. Undo puts them back.
+  function edges(p) {
+    if (p.tidy) return; var before = state(), gone = trim(p); p.tidy = 1; if (!gone) return;
+    past.push(before); unsure = {}; toast('Took off ' + gone + ' outside the grid. Undo puts it back.');
+  }
+  function state() { return JSON.stringify([P.cells, P.walls, P.placed, P.crosses, P.notes, P.letters, P.hints, P.rooms, P.names, P.maybe || [], P.cols, P.rows, P.frame || null]); }
+  function restore(s) { var a = JSON.parse(s); P.cells = a[0]; P.walls = a[1]; P.placed = a[2]; P.crosses = a[3]; P.notes = a[4]; P.letters = a[5]; P.hints = a[6]; P.rooms = a[7]; P.names = a[8]; P.maybe = a[9]; joining = false;
+    if (a[10] !== P.cols || a[11] !== P.rows) { P.cols = a[10]; P.rows = a[11]; if (a[12]) P.frame = a[12]; else delete P.frame; unsure = {}; build(); } if (P.letters.indexOf(letter) < 0) letter = P.letters[0]; }
+  function change(fn) { var b = state(), size = P.cols + ',' + P.rows; fn(); if (state() === b) return; if (size !== P.cols + ',' + P.rows) build(); past.push(b); if (past.length > 200) past.shift(); future = []; save(P); paintAll(); }
   $('undo').addEventListener('click', function () { if (past.length) { future.push(state()); restore(past.pop()); save(P); paintAll(); } });
   $('redo').addEventListener('click', function () { if (future.length) { past.push(state()); restore(future.pop()); save(P); paintAll(); } });
   $('playBack').addEventListener('click', home);
@@ -339,7 +397,9 @@
     function addSlot(kind, n, x, y, w, h) { var b = box(el('button', 'slot'), x, y, w, h); b.type = 'button'; b.dataset.kind = kind; b.dataset.n = n; B.appendChild(b); }
     for (i = 0; i < P.cols; i++) addSlot('c', i, gut + i * s, gut, s, slot);
     for (i = 0; i < P.rows; i++) addSlot('r', i, gut + P.cols * s, top + i * s, slot, s);
-    var pic = box(el('div', 'pic'), gut, top, s * P.cols, s * P.rows); if (P.picture) pic.style.backgroundImage = 'url(' + P.picture + ')'; B.appendChild(pic);
+    var pic = box(el('div', 'pic'), gut, top, s * P.cols, s * P.rows); if (P.picture) pic.style.backgroundImage = 'url(' + P.picture + ')';
+    if (P.frame) { pic.style.backgroundSize = s * P.frame.cols + 'px ' + s * P.frame.rows + 'px'; pic.style.backgroundPosition = -s * P.frame.x + 'px ' + -s * P.frame.y + 'px'; }
+    B.appendChild(pic);
     P.cells.forEach(function (_, k) {
       var c = box(el('button', 'c'), gut + (k % P.cols) * s, top + (k / P.cols | 0) * s, s, s); c.type = 'button'; c.dataset.k = k; B.appendChild(c); nodes.push(c);
     });
@@ -437,6 +497,7 @@
     PAINTS.forEach(function (q) { var b = el('button', q[0] === paint ? 'on' : '', q[1]); b.type = 'button'; b.setAttribute('aria-pressed', q[0] === paint); b.addEventListener('click', function () { paint = q[0]; joining = false; paintAll(); }); $('paints').appendChild(b); });
     roomPanel(tint);
     $('straight').hidden = !P.picture || mode !== 'edit'; $('straight').textContent = P.bent ? 'Undo straighten' : 'Straighten picture';
+    $('next2').hidden = left > 0 || mode === 'edit'; $('keep').hidden = !P.picture || mode !== 'edit';
     $('view').hidden = !P.picture; $('view').textContent = plain ? 'Picture view' : 'Plain view'; $('zoom').textContent = zoom > 1 ? 'Fit board' : 'Zoom in';
     if (!$('picker').hidden) picker();
   }
@@ -493,7 +554,7 @@
   window.addEventListener('pointercancel', function () { if (swipe) { swipe = null; swiped = false; paintAll(); } });
   function fix(list) {
     list.forEach(function (k) { delete unsure[k]; });
-    var before = state();
+    var before = state(), gone = '';
     change(function () {
       list.forEach(function (k) {
         if (paint === 'room') { if (P.cells[k] !== 'outside') P.rooms[k] = room; return; }
@@ -502,7 +563,9 @@
         if (paint === 'blocked' || paint === 'outside') { P.letters.forEach(function (l) { if (P.placed[l] === k) delete P.placed[l]; }); delete P.crosses[k]; delete P.notes[k]; }
       });
       if (paint === 'room' || paint === 'outside' || state() !== before) P.walls = wallsFrom(P);
+      if (paint === 'outside') gone = trim(P);
     });
+    if (gone) { unsure = {}; paintAll(); toast('Took off ' + gone + '. Undo puts it back.'); }
     if (state() === before) paintAll();
   }
   function near(k) { // a square added back to the grid joins a neighbour's room
@@ -533,9 +596,8 @@
     });
     return out;
   }
-  function tags() { // names the person typed, shown on the room's widest open stretch
+  function tags() { // names the person typed, in every mode, shown on the room's widest open stretch
     var box = document.querySelector('.tags'), s = +box.dataset.s; box.textContent = '';
-    if (P.picture && !plain && mode !== 'edit') return; // the printed map already carries its name plates
     roomList().forEach(function (r) {
       if (!P.names[r] && mode !== 'edit') return;
       var busy = P.letters.map(function (l) { return P.placed[l]; });
@@ -546,8 +608,8 @@
           var n = 0; while (mine(i + n, j)) n++;
           if (n && (!best || n >= best.n)) best = { i: i, j: j, n: n }; if (n) i += n - 1;
         }
-        if (!best) return;
-        var t = el('span', '', roomName(r)); t.style.left = (best.i + best.n / 2) * s + 'px'; t.style.top = (best.j + 1) * s + 'px'; box.appendChild(t);
+        if (!best) { var all = Object.keys(piece).map(Number), q = all[all.length - 1]; best = { i: q % P.cols, j: q / P.cols | 0, n: 1 }; } // full of letters
+        var t = el('span', '', roomName(r)); t.style.maxWidth = Math.max(2, best.n) * s + 'px'; t.style.left = (best.i + best.n / 2) * s + 'px'; t.style.top = (best.j + 1) * s + 'px'; box.appendChild(t);
       });
     });
   }
@@ -567,9 +629,9 @@
     });
     if (editing) { var add = el('button', '', '+ New room'); add.type = 'button'; add.addEventListener('click', function () { joining = false; var u = roomList(); room = 0; while (u.indexOf(room) >= 0) room++; delete P.names[room]; paintAll(); }); box.appendChild(add); }
     $('join').textContent = joining ? 'Cancel join' : 'Join another room to ' + roomName(room); $('join').className = joining ? 'on' : ''; $('joinRow').hidden = !editing || list.length < 2;
-    $('nameRow').hidden = !editing || joining; if (editing && document.activeElement !== $('roomName')) { $('roomName').value = P.names[room] || ''; $('roomName').placeholder = 'Name of room ' + (room + 1); }
+    var on2 = editing ? room : lit; $('nameRow').hidden = on2 < 0 || joining; if (on2 >= 0 && document.activeElement !== $('roomName')) { $('roomName').value = P.names[on2] || ''; $('roomName').placeholder = 'Name of room ' + (on2 + 1); $('roomName').dataset.r = on2; }
   }
-  $('roomName').addEventListener('change', function () { var t = this.value.trim(); this.blur(); change(function () { if (t) P.names[room] = t; else delete P.names[room]; }); });
+  $('roomName').addEventListener('change', function () { var t = this.value.trim(), r = +this.dataset.r; this.blur(); change(function () { if (t) P.names[r] = t; else delete P.names[r]; }); });
 
   $('view').addEventListener('click', function () { plain = !plain; paintAll(); });
   $('straight').addEventListener('click', function () {
@@ -579,7 +641,7 @@
     var im = new Image(); btn.disabled = true; toast('Straightening the picture');
     im.onload = function () {
       var c = document.createElement('canvas'), x = c.getContext('2d'); c.width = im.naturalWidth; c.height = im.naturalHeight; x.drawImage(im, 0, 0);
-      run({ type: 'straighten', img: x.getImageData(0, 0, c.width, c.height), cols: p.cols, rows: p.rows, size: Math.round(c.width / p.cols) }).then(function (f) {
+      run({ type: 'straighten', img: x.getImageData(0, 0, c.width, c.height), cols: (p.frame || p).cols, rows: (p.frame || p).rows, size: Math.round(c.width / (p.frame || p).cols) }).then(function (f) {
         btn.disabled = false; if (!f) return toast('The picture already sits on the grid as well as it can.');
         done(jpeg(f), p.picture); toast('Picture straightened. If it looks worse, tap Undo straighten.');
       }).catch(function () { btn.disabled = false; toast('Could not straighten this picture. Try scanning the page again.'); });
@@ -603,7 +665,41 @@
   }
   var rt; window.addEventListener('resize', function () { clearTimeout(rt); rt = setTimeout(function () { if (!$('play').hidden) { build(); paintAll(); } else if (!$('scan').hidden && scan.canvas) { fitStage(); draw(); } }, 120); });
 
-  openDb().then(home);
+  // ---------- next puzzle, and saving a scan photo ----------
+  $('nextShoot').addEventListener('click', function () { $('shoot').click(); });
+  $('nextPick').addEventListener('click', function () { $('pick').click(); });
+  var saver = null, shown = null;
+  if (window.claude && window.claude.use) window.claude.use('downloads').then(function (d) { saver = d; }).catch(function () {});
+  function viewPhoto(blob, name, text) {
+    if (!blob) return toast('There is no picture to show.');
+    closePhoto(); shown = { blob: blob, name: name, url: URL.createObjectURL(blob) };
+    $('photoImg').src = shown.url; $('photoText').textContent = text; $('photoBox').hidden = false; $('photoSave').focus();
+  }
+  function closePhoto() { $('photoBox').hidden = true; if (shown) { URL.revokeObjectURL(shown.url); shown = null; $('photoImg').removeAttribute('src'); } }
+  $('photoClose').addEventListener('click', closePhoto);
+  $('photoSave').addEventListener('click', function () {
+    if (!shown) return; var file = null, hold = function () { toast('Press and hold the picture to save or share it.'); };
+    function cancelled(e) { return e && (e.name === 'AbortError' || /declin|cancel|denied/i.test(e.code || e.message || '')); }
+    if (saver) return void saver.save({ filename: shown.name, data: shown.blob }).catch(function (e) { if (!cancelled(e)) hold(); });
+    try { file = new File([shown.blob], shown.name, { type: shown.blob.type }); } catch (e) {}
+    if (file && navigator.canShare && navigator.canShare({ files: [file] })) return void navigator.share({ files: [file] }).catch(function (e) { if (!cancelled(e)) hold(); });
+    if (window.top !== window) return hold();
+    var a = document.createElement('a'); a.href = shown.url; a.download = shown.name; document.body.appendChild(a); a.click(); a.remove();
+  });
+  var ABOUT = ' It stays on this device unless you save or share it, so check what else is in the picture first.';
+  $('scanKeep').addEventListener('click', function () {
+    if (scan.canvas) scan.canvas.toBlob(function (b) { viewPhoto(b, 'murdoko-photo.jpg', 'This is the photo being scanned.' + ABOUT); }, 'image/jpeg', 0.88);
+  });
+  $('keep').addEventListener('click', function () {
+    var p = P, size = (p.frame || p).cols + 'x' + (p.frame || p).rows;
+    photos('readonly', function (s) { return s.get(p.id); }).then(function (r) {
+      if (r && r.blob) return viewPhoto(r.blob, 'murdoko-photo-' + size + '.jpg', 'This is the photo this puzzle was scanned from. Murdoko keeps the last ' + KEEP + '.' + ABOUT);
+      var raw = atob((p.bent || p.picture).split(',')[1]), bytes = new Uint8Array(raw.length); for (var i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+      viewPhoto(new Blob([bytes], { type: 'image/jpeg' }), 'murdoko-map-' + size + '.jpg', 'The original photo was not kept for this puzzle. This is the flattened map made from it, including any rows taken off since.' + ABOUT);
+    }).catch(function () { toast('Could not open the picture.'); });
+  });
+
+  Promise.all([openDb(), openPhotos()]).then(home);
   if ('serviceWorker' in navigator && document.querySelector('link[rel=manifest]')) {
     var updating = !!navigator.serviceWorker.controller;
     navigator.serviceWorker.register('sw.js').then(function (r) { return r.update(); }).catch(function () {});

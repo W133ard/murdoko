@@ -124,7 +124,7 @@ h2{font-size:21px;margin:28px 0 8px}
 #nameRow span{margin-right:10px;flex:none}
 #nameRow input{flex:1;font:inherit;padding:9px 10px;border:1px solid var(--line);border-radius:8px;background:var(--panel);color:var(--ink)}
 .tags{position:absolute;pointer-events:none;z-index:3}
-.tags span{position:absolute;transform:translate(-50%,-85%);white-space:nowrap;font-size:10px;font-weight:700;line-height:1;padding:1.5px 4px;border-radius:4px;background:#fffef2;color:#1b1224;border:1px solid #1b1224}
+.tags span{position:absolute;overflow:hidden;text-overflow:ellipsis;transform:translate(-50%,-85%);white-space:nowrap;font-size:10px;font-weight:700;line-height:1;padding:1.5px 4px;border-radius:4px;background:#fffef2;color:#1b1224;border:1px solid #1b1224}
 #sheet{position:fixed;left:0;top:0;right:0;bottom:0;background:#0009;display:flex;align-items:center;justify-content:center;padding:20px;z-index:9}
 #sheet form{background:var(--panel);border-radius:12px;padding:20px;width:100%;max-width:380px}
 #sheet label{display:flex;align-items:center;justify-content:space-between;margin:14px 0}
@@ -137,3 +137,8 @@ h2{font-size:21px;margin:28px 0 8px}
 #maybe .row{margin-top:8px}
 #join.on{background:var(--key);color:#fff}
 #sizeRow label{display:flex;align-items:center;justify-content:space-between;margin-top:10px}
+#next2{margin-bottom:12px}
+#next2 h2{margin-top:10px}
+#photoBox{position:fixed;inset:0;background:#120b19e6;z-index:8;overflow:auto;padding:16px}
+#photoBox>div{max-width:620px;margin:0 auto;background:var(--panel);border-radius:10px;padding:14px}
+#photoBox img{display:block;max-width:100%;max-height:58vh;margin:12px auto;border-radius:6px}

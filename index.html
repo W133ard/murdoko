@@ -30,7 +30,7 @@
     <ul id="saved"></ul>
     <p id="none">Nothing saved yet. Puzzles you scan are kept on this device.</p>
     <button id="blank" class="link" type="button">Start from a blank grid</button>
-    <p class="tip">Version 5</p>
+    <p class="tip">Version 7</p>
   </section>
 </main>
 
@@ -41,6 +41,7 @@
     <div class="panel">
       <p id="found" role="status"></p>
       <div class="row"><button id="next" type="button">Try another grid</button><button id="use" type="button" class="main">Use this grid</button></div>
+      <div class="row small"><button id="scanKeep" type="button">Save this photo</button></div>
       <div class="row">
         <div class="step"><span>Columns</span><button type="button" data-step="cols,-1" aria-label="Fewer columns">−</button><output id="nCols">6</output><button type="button" data-step="cols,1" aria-label="More columns">+</button></div>
         <div class="step"><span>Rows</span><button type="button" data-step="rows,-1" aria-label="Fewer rows">−</button><output id="nRows">6</output><button type="button" data-step="rows,1" aria-label="More rows">+</button></div>
@@ -64,13 +65,14 @@
       </div>
       <div id="maybe" hidden><p id="maybeText" role="status"></p><div class="row"><button id="maybeNo" type="button">Keep separate</button><button id="maybeYes" type="button" class="main">Join as one room</button></div></div>
       <p id="hint" role="status"></p>
+      <div id="next2" hidden><h2>Ready for the next one?</h2><div class="row"><button id="nextShoot" type="button" class="main">Take a photo</button><button id="nextPick" type="button">Choose a photo</button></div></div>
       <div id="tray" class="tray"></div>
       <div id="paints" class="tray" hidden></div>
       <label id="nameRow" hidden><span>Room name</span><input id="roomName" maxlength="24" autocomplete="off" autocapitalize="words" enterkeyhint="done"></label>
       <div id="rooms" class="tray"></div>
       <div class="row small" id="joinRow" hidden><button id="join" type="button"></button></div>
       <div class="row small" id="extras">
-        <button id="straight" type="button" hidden>Straighten picture</button><button id="view" type="button">Plain view</button><button id="zoom" type="button">Zoom in</button><button id="letters" type="button">Letters</button><button id="clear" type="button">Clear</button>
+        <button id="straight" type="button" hidden>Straighten picture</button><button id="keep" type="button" hidden>Scan photo</button><button id="view" type="button">Plain view</button><button id="zoom" type="button">Zoom in</button><button id="letters" type="button">Letters</button><button id="clear" type="button">Clear</button>
       </div>
       <div id="picker" class="tray" hidden></div>
     </div>
@@ -80,6 +82,7 @@
 <div id="sheet" hidden><form id="sheetForm"><p id="sheetText"></p>
   <div id="sizeRow"><label>Squares across <input id="sizeIn" type="number" min="3" max="20" value="9" inputmode="numeric"></label><label>Squares down <input id="sizeDown" type="number" min="3" max="20" value="9" inputmode="numeric"></label></div>
   <div class="row"><button type="button" id="sheetNo">Cancel</button><button type="submit" id="sheetYes" class="main">OK</button></div></form></div>
+<div id="photoBox" role="dialog" aria-label="Scan photo" hidden><div><p id="photoText"></p><img id="photoImg" alt="Scan photo"><div class="row"><button id="photoClose" type="button">Close</button><button id="photoSave" type="button" class="main">Save or share</button></div></div></div>
 <div id="toast" role="status" aria-live="polite"></div>
 
 <script src="scan.js"></script>

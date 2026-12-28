@@ -643,19 +643,33 @@
     var all = [], len = function (a, b) { return Math.hypot(q[a][0] - q[b][0], q[a][1] - q[b][1]); }; quick = true;
     // Most maps are square, but some have a row or column to spare. Squares stay square, so the outline says which to try.
     var shape = (len(0, 1) + len(3, 2)) / (len(0, 3) + len(1, 2)), odd = Math.abs(Math.log(shape));
+    function attempt(n, m) {
+      var few = Math.min(n, m), S = snap(px, quadSurface(q, n, m), n, m, [{ reach: 0.3, deg: 2 }, { reach: 0.18, deg: few >= 5 ? 3 : 2 }, { reach: 0.12, deg: few >= 5 ? 3 : 2 }]);
+      return { S: S, cols: n, rows: m, fit: agreement(px, S, n, m) };
+    }
     for (var n = 3; n <= 16; n++) {
       if (len(0, 1) / n < 16) break;
       for (var m = Math.max(3, n - 4); m <= Math.min(16, n + 4); m++) {
         if (m !== n && (odd < 0.06 || Math.abs(Math.log(shape * m / n)) > Math.min(0.16, odd))) continue;
-        var few = Math.min(n, m), S = snap(px, quadSurface(q, n, m), n, m, [{ reach: 0.3, deg: 2 }, { reach: 0.18, deg: few >= 5 ? 3 : 2 }, { reach: 0.12, deg: few >= 5 ? 3 : 2 }]);
-        all.push({ S: S, cols: n, rows: m, fit: agreement(px, S, n, m) });
+        all.push(attempt(n, m));
       }
     }
-    var top = Math.max.apply(null, all.map(function (a) { return a.fit; }));
+    // A handful of lines is easily matched by chance, so tiny grids count for less when setting the bar.
+    var top = Math.max.apply(null, all.map(function (a) { return a.fit - (Math.min(a.cols, a.rows) < 5 ? 0.15 : 0); }));
     quick = false;
     all = all.filter(function (a) { return a.fit >= Math.max(0.5, top * 0.85); });
     all.sort(function (a, b) { return a.cols * a.rows - b.cols * b.rows || a.fit - b.fit; });
     var pick = all[all.length - 1]; if (!pick) return null;
+    // One row or column too many (or too few) can still sit on most of the lines, so see whether a close neighbour fits better.
+    quick = true;
+    for (var moved = true, seen = {}; moved;) {
+      moved = false; seen[[pick.cols, pick.rows]] = 1;
+      [[1, 0], [-1, 0], [0, 1], [0, -1]].map(function (d) { return [pick.cols + d[0], pick.rows + d[1]]; }).forEach(function (d) {
+        if (seen[d] || Math.min(d[0], d[1]) < 3 || Math.max(d[0], d[1]) > 16) return;
+        seen[d] = 1; var a = attempt(d[0], d[1]); if (a.fit > pick.fit + 0.01) { pick = a; moved = true; }
+      });
+    }
+    quick = false;
     pick.fit = agreement(px, pick.S, pick.cols, pick.rows); if (pick.fit < 0.5) return null;
     // Outer lines are very thick, so settle the shape mostly on the inner ones and keep the best try.
     if (pick.cols >= 5) [0.32, 0.26, 0.2].forEach(function (reach) {
@@ -696,7 +710,7 @@
     var map = maps[0], note = notes[0]; knownNotes = note || null;
     if (map && note && note.cols >= 4) {
       if (map.cols !== note.cols || map.rows !== note.rows) { // the notes grid counts squares more reliably
-        var again = fromCorners(img, corners(map), note.cols, note.rows), fit = agreement(px, again.S, again.cols, again.rows);
+        var again = resize(img, map, note.cols, note.rows), fit = agreement(px, again.S, again.cols, again.rows);
         if (fit > 0.8) { map.S = again.S; map.cols = again.cols; map.rows = again.rows; map.fit = fit; map.read = readGrid(img, g, map.S, map.cols, map.rows); }
       }
       if (map.cols === note.cols && map.rows === note.rows && alike(map.read.cells, note.read.cells) > 0.75) {
@@ -862,11 +876,25 @@
     }
     return { width: W, height: H, data: out };
   }
+  function floors(img, S, cols, rows) { // floor colour of each square, leaving out its dark outlines
+    var w = img.width, h = img.height, d = img.data, tone = [], k, a, b;
+    for (k = 0; k < cols * rows; k++) {
+      var pts = [], s = [0, 0, 0], N = 12;
+      for (a = 0; a < N; a++) for (b = 0; b < N; b++) {
+        var p = at(S, k % cols + 0.16 + 0.68 * a / (N - 1), (k / cols | 0) + 0.16 + 0.68 * b / (N - 1));
+        var o = (Math.max(0, Math.min(h - 1, Math.round(p[1]))) * w + Math.max(0, Math.min(w - 1, Math.round(p[0])))) * 4; pts.push([d[o] + 1, d[o + 1] + 1, d[o + 2] + 1]);
+      }
+      pts.sort(function (x, y) { return x[0] + x[1] + x[2] - y[0] - y[1] - y[2]; });
+      pts.slice(N * N * 0.4 | 0, N * N * 0.9 | 0).forEach(function (q) { s[0] += q[0]; s[1] += q[1]; s[2] += q[2]; });
+      tone.push([Math.log(s[0] / s[1]), Math.log(s[2] / s[1]), Math.log(s[1] / (N * N / 2))]);
+    }
+    return tone;
+  }
   /* A boat can cut the sea into pieces that no longer touch. Find pieces that look like one area: the same
-     colour, with a single other room lying between them. It is only a hint, because two different rooms can
+     colour, with another room touching both. It is only a hint, because two different rooms can
      share a floor, so the person is asked. Returns groups of squares, one square for each piece. */
   function splitAreas(img, G, R) {
-    var cols = G.cols, rows = G.rows, n = cols * rows, id = new Array(n).fill(-1), sets = [], w = img.width, h = img.height, d = img.data, tone = [], k, a, b;
+    var cols = G.cols, rows = G.rows, n = cols * rows, id = new Array(n).fill(-1), sets = [], tone, k, a, b;
     if ((G.kind || R.kind) !== 'picture') return [];
     for (k = 0; k < n; k++) {
       if (R.cells[k].state === 'outside' || id[k] >= 0) continue;
@@ -880,16 +908,7 @@
       sets.push(set);
     }
     if (sets.length < 3 || sets.length > n / 3) return []; // too many to be a proper reading
-    for (k = 0; k < n; k++) { // floor colour of each square, leaving out its dark outlines
-      var pts = [], s = [0, 0, 0], N = 12;
-      for (a = 0; a < N; a++) for (b = 0; b < N; b++) {
-        var p = at(G.S, k % cols + 0.16 + 0.68 * a / (N - 1), (k / cols | 0) + 0.16 + 0.68 * b / (N - 1));
-        var o = (Math.max(0, Math.min(h - 1, Math.round(p[1]))) * w + Math.max(0, Math.min(w - 1, Math.round(p[0])))) * 4; pts.push([d[o] + 1, d[o + 1] + 1, d[o + 2] + 1]);
-      }
-      pts.sort(function (x, y) { return x[0] + x[1] + x[2] - y[0] - y[1] - y[2]; });
-      pts.slice(N * N * 0.4 | 0, N * N * 0.9 | 0).forEach(function (q) { s[0] += q[0]; s[1] += q[1]; s[2] += q[2]; });
-      tone.push([Math.log(s[0] / s[1]), Math.log(s[2] / s[1]), Math.log(s[1])]);
-    }
+    tone = floors(img, G.S, cols, rows);
     var light = function (k) { return tone[k][2]; }, cool = function (k) { return tone[k][1] - tone[k][0]; }, mid = median(tone.map(function (_, k) { return k; }).filter(function (k) { return id[k] >= 0; }).map(cool));
     var lum = median(tone.map(function (t) { return t[2]; })), next = sets.map(function () { return {}; });
     for (k = 0; k < n; k++) [k % cols ? k - 1 : -1, k - cols].forEach(function (q) { if (q >= 0 && id[q] >= 0 && id[k] >= 0 && id[q] !== id[k]) next[id[k]][id[q]] = next[id[q]][id[k]] = 1; });
@@ -899,8 +918,22 @@
       pairs.sort(function (x, y) { return x[0] - y[0]; }); pairs = pairs.slice(0, 5);
       return median(pairs.map(function (q) { var x = tone[q[1]], y = tone[q[2]]; return Math.hypot(x[0] - y[0], x[1] - y[1]) + 0.25 * Math.abs(x[2] - y[2]); }));
     }
+    // Notes grids tint the sea, so where there is one, both pieces must be tinted compared with the squares beside them.
+    var tint = G.checked && knownNotes ? floors(img, knownNotes.S, cols, rows) : null;
+    // Strong light bleaches the pale tint away. Then only the map's own colours can tell.
+    if (tint && median(tint.map(function (t) { return t[2] + Math.max(0, t[0], t[1]); })) > Math.log(248)) tint = null;
+    function tinted(g) {
+      var by = [];
+      sets[g].forEach(function (c) {
+        [c % cols ? c - 1 : -1, c % cols < cols - 1 ? c + 1 : -1, c - cols, c + cols].forEach(function (q) {
+          if (q >= 0 && q < n && id[q] >= 0 && id[q] !== g && R.cells[c].state !== 'blocked' && R.cells[q].state !== 'blocked') by.push(tint[c][1] - tint[c][0] - tint[q][1] + tint[q][0]);
+        });
+      });
+      return by.length > 0 && median(by) > 0.018;
+    }
     var join = sets.map(function (_, k) { return k; });
     for (a = 0; a < sets.length; a++) for (b = a + 1; b < sets.length; b++) {
+      if (tint && !(tinted(a) && tinted(b))) continue;
       if (next[a][b] || !Object.keys(next[a]).some(function (z) { return next[b][z]; })) continue;
       if (median(sets[a].map(cool)) < mid - 0.03 || median(sets[b].map(cool)) < mid - 0.03) continue; // sand, wood and grass are not sea
       if (Math.min(median(sets[a].map(light)), median(sets[b].map(light))) < lum - 0.8) continue; // nearly black: off the page

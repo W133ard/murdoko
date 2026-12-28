@@ -1,6 +1,6 @@
 // Keeps Murdoko working offline. Tries the network first, so new uploads show up straight away.
 // Change the number with each release.
-const PREFIX = 'murdoko-app-', CACHE = PREFIX + 'v5';
+const PREFIX = 'murdoko-app-', CACHE = PREFIX + 'v7';
 const FILES = ['./', 'index.html', 'style.css', 'app.js', 'scan.js', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png'];
 
 self.addEventListener('install', e => {
