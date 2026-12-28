@@ -1,29 +1,71 @@
-# Murdoko, version 3
+# Murdoko, version 10
 
-A web app that installs on a phone or tablet. Plain HTML, CSS and JavaScript, with no third-party packages, no accounts, no keys and no server. Photos are read on the device and never uploaded. Each saved puzzle keeps a flattened picture of its map in the browser's own storage.
+Photograph a printed grid deduction puzzle, then solve it on your phone or tablet. Place a letter and Murdoko crosses out the rest of its row and column for you.
 
-This code was generated with Claude. It needs human review and testing before anyone relies on it.
+It is free, with no account and no adverts. Photos are read on your device and are not uploaded. No puzzles are included: you bring your own book.
 
-## Files
+**Open the app:** <https://w133ard.github.io/murdoko/>
 
-- `scan.js`: finds and reads the grid (also runs as a background worker)
-- `app.js`: screens, board, undo, saving. The puzzle record is described at the top.
-- `sw.js`: offline support. Raise the number in `CACHE` whenever a file changes, or devices keep the old version.
+## Install it on Android
 
-## Installing
+1. Open the link above in Chrome.
+2. Tap the three-dot menu at the top right.
+3. Tap **Add to Home screen** or **Install app**. The wording depends on your version of Chrome.
+4. Confirm, then open Murdoko from its icon.
 
-Host this folder at any https address, open it on the device, then choose Install app or Add to Home screen. Opening `index.html` from a folder works for a quick look, but it cannot be installed or used as a proper app that way.
+It works offline once it has been opened with a connection. It does not come from the Play Store, so there is nothing to download from there.
 
-## Scan accuracy
+To update, open the app while you are online, then close and reopen it. The version number is at the bottom of the home screen.
 
-The colour map is found first. A notes grid of the same size on the page is used to check blocked squares and rooms.
+## How to use it
 
-- Real castle page (12 x 12, map and notes grid): all blocked squares and room borders correct.
-- The same photo cropped to the colour map alone: right size, 8 of 144 squares and 14 border segments wrong.
-- 24 tilted, bent, dimmed or blurred copies of that page: right size on all 24. On 20, every blocked square was right. One had 2 wrong. The 3 heavily blurred ones had 17 to 22 wrong.
+**1. Scan the puzzle.** Tap **Take a photo** or **Choose a photo**. Get the whole colour map in the frame, flat and in focus. If the page also has a small notes grid, include it, as it makes the scan more accurate.
 
-These are the images the scan was developed on, so expect new pages to do somewhat worse.
+**2. Check the grid.** Red lines should sit on the printed lines, and blue lines should follow the rooms. If a row or column is missing or extra, use **+** or **−**. If the lines are off, drag the four corners. Then tap **Use this grid**.
 
-## Left for later
+**3. Solve it.**
 
-Manual builder, puzzle design, clues and rule warnings. The record already stores areas (rooms), occupiable objects and placements.
+| Tool | What it does |
+| --- | --- |
+| **Place** | Pick a letter, then tap its square. The rest of the row and column is crossed out. |
+| **Note** | Pencil a letter into squares where that person might be. |
+| **Cross ×** | Tap or drag over squares nobody can be in. |
+| **Fix grid** | Correct anything the scan got wrong. |
+
+If you only know someone's row or column, tap the slot at the right of the row or above the column. **Undo** and **Redo** are at the top.
+
+### Rooms
+
+- Tap a room in the list to pick it out on the map, see how many squares are free, and give it a name.
+- A room can be in separate pieces, such as sea with a boat across it. Murdoko may ask whether two areas are the same room. You can also join them yourself under **Fix grid**, **Rooms**.
+
+### Grids that are not square
+
+A grid 6 across by 5 down has 5 people, and one column stays empty. Murdoko sets the number of letters to match. Use **Letters** to change them.
+
+## Your puzzles and photos
+
+- Puzzles are saved in your browser, on that device only. They do not move between devices, and clearing the browser's data for the site deletes them.
+- The last 5 scan photos are kept on the device, so that a scan that went wrong can be looked into. Nothing is sent unless you choose **Save or share**. Check what else is in a photo before you share it.
+
+## Known limits
+
+- Scans can be wrong, most often on blurred, very dark or very bright photos, or without the notes grid. Check the grid before you start.
+- The scan was developed on a small number of pages, so new ones may do worse.
+- Murdoko does not check your answer or tell you who did it.
+
+## For developers
+
+Plain HTML, CSS and JavaScript, with no third-party packages, no keys and no server code.
+
+| File | Purpose |
+| --- | --- |
+| `index.html`, `style.css` | Page and styles |
+| `app.js` | Screens, board, undo and saving. The puzzle record is described at the top. |
+| `scan.js` | Finds and reads the grid, in a background worker |
+| `sw.js` | Offline support |
+| `manifest.webmanifest`, `icon-*.png` | Installing to the home screen |
+
+To host your own copy, put these files together at any https address. With each release, raise the number in `CACHE` in `sw.js` and the version shown in `index.html`.
+
+This code was generated with Claude. It needs review and testing by a competent person before anyone relies on it, and it comes with no guarantee.
