@@ -487,7 +487,7 @@
     $('tray').hidden = mode === 'cross' || mode === 'edit'; $('paints').hidden = mode !== 'edit';
     $('tray').textContent = '';
     var todo = el('div', 'todo'), done = el('div', 'gone');
-    $('tray').appendChild(el('h2', '', left ? 'Still to place: ' + left : 'Everyone is placed')); $('tray').appendChild(todo);
+    if (left) $('tray').appendChild(el('h2', '', 'Still to place: ' + left)); $('tray').appendChild(todo);
     if (left < P.letters.length) { done.appendChild(el('span', '', 'Placed')); $('tray').appendChild(done); }
     P.letters.forEach(function (l) {
       var b = el('button', l === letter ? 'on' : '', l); b.type = 'button'; b.setAttribute('aria-pressed', l === letter); b.setAttribute('aria-label', l + (P.placed[l] !== undefined ? ', placed' : ''));
