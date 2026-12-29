@@ -1,4 +1,4 @@
-# Murdoko, version 11
+# Murdoko, version 12
 
 Photograph a printed grid deduction puzzle, then solve it on your phone or tablet. Place a letter and Murdoko crosses out the rest of its row and column for you.
 

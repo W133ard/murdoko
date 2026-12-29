@@ -1,6 +1,6 @@
 // Keeps Murdoko working offline. Tries the network first, so new uploads show up straight away.
 // Change the number with each release.
-const PREFIX = 'murdoko-app-', CACHE = PREFIX + 'v11';
+const PREFIX = 'murdoko-app-', CACHE = PREFIX + 'v12';
 const FILES = ['./', 'index.html', 'style.css', 'app.js', 'scan.js', 'clues.js', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png'];
 // The text reader for clue pages is up to 7 MB, so it is only fetched when somebody first reads a clue page, then kept for
 // offline use and through later releases. Raise this number only when one of these files changes.

@@ -485,7 +485,18 @@
         c.sure = Math.min(1, Math.abs(c.darkness - 0.16) / 0.08);
       }
     });
-    var walls = heavy(hE, vE, out, cols, rows, kind);
+    /* On the colour map a border may be drawn well inside the line, as round a boat, or be hidden by artwork. So also look
+       further to each side of the line, and count a change of floor colour as a sign of a border. Dark objects hide the
+       floor, so next to those the colour says little either way. */
+    var tone = kind === 'picture' ? floors(img, S, cols, rows) : null;
+    var walls = heavy(hE, vE, out, cols, rows, tone && function (a, b, e, cut) {
+      var i = b % cols, j = b / cols | 0, wide = a === b - 1 ? probeEdge(px, S, i, j, i, j + 1, 0.24) : probeEdge(px, S, i, j, i + 1, j, 0.24);
+      var hidden = cells[a].darkness > 0.16 || cells[b].darkness > 0.16, change = hidden ? 0.03 : Math.min(0.1, Math.hypot(tone[a][0] - tone[b][0], tone[a][1] - tone[b][1]));
+      return (e.weight + wide.weight) / 2 / (cut || 1) / 1.25 + 4 * change;
+    }, tone && function (list) { // floor colour of a whole area, once it is big enough to tell
+      var clear = list.filter(function (k) { return cells[k].darkness <= 0.16; }); if (list.length < 6 || clear.length < 3) return null;
+      return [0, 1].map(function (z) { return median(clear.map(function (k) { return tone[k][z]; })); });
+    });
     return { cells: cells, split: split, kind: kind, rough: rough, plain: plain, walls: walls };
 
     function ring(ci, cj) { // rounded outline a little inside the cell: something you may stand on
@@ -546,7 +557,7 @@
   }
 
   // Heavy lines between areas. Splits line weights into two groups.
-  function heavy(hE, vE, out, cols, rows, kind) {
+  function heavy(hE, vE, out, cols, rows, sign, floor) { // sign: strength of a border between squares a and b (a comes first), 1 or more being heavy
     var H = [], V = [], all = [], i, j;
     function o(i, j) { return i < 0 || j < 0 || i >= cols || j >= rows || out[j * cols + i]; }
     for (j = 1; j < rows; j++) for (i = 0; i < cols; i++) if (!o(i, j) && !o(i, j - 1)) all.push(hE[j][i].weight);
@@ -565,16 +576,20 @@
        border between them, on average along its length. This bridges small gaps where furniture or
        name plates hide a border, and ignores stray lines that enclose nothing. */
     var id = [], links = {}, n = cols * rows, k2;
-    for (k2 = 0; k2 < n; k2++) id.push(k2);
-    function link(a, b, w) { var q = a < b ? a + ',' + b : b + ',' + a, l = links[q] || (links[q] = { a: Math.min(a, b), b: Math.max(a, b), sum: 0, n: 0 }); l.sum += Math.min(1.6, w / (cut || 1)); l.n++; }
-    for (j = 1; j < rows; j++) for (i = 0; i < cols; i++) if (!o(i, j) && !o(i, j - 1)) link(j * cols + i, (j - 1) * cols + i, hE[j][i].weight);
-    for (j = 0; j < rows; j++) for (i = 1; i < cols; i++) if (!o(i, j) && !o(i - 1, j)) link(j * cols + i, j * cols + i - 1, vE[j][i].weight);
+    var area = [], paint = [];
+    for (k2 = 0; k2 < n; k2++) { id.push(k2); area.push([k2]); paint.push(null); }
+    // Two sizeable areas with different floors are different rooms, however faint the line between them.
+    function unlike(a, b) { return paint[a] && paint[b] && Math.hypot(paint[a][0] - paint[b][0], paint[a][1] - paint[b][1]) > 0.07; }
+    function link(b, a, e) { var q = a + ',' + b, l = links[q] || (links[q] = { a: Math.min(a, b), b: Math.max(a, b), sum: 0, n: 0 }); l.sum += Math.min(1.6, sign ? sign(a, b, e, cut) : e.weight / (cut || 1)); l.n++; }
+    for (j = 1; j < rows; j++) for (i = 0; i < cols; i++) if (!o(i, j) && !o(i, j - 1)) link(j * cols + i, (j - 1) * cols + i, hE[j][i]);
+    for (j = 0; j < rows; j++) for (i = 1; i < cols; i++) if (!o(i, j) && !o(i - 1, j)) link(j * cols + i, j * cols + i - 1, vE[j][i]);
     for (;;) {
       var weak = null, q2;
-      for (q2 in links) { var L = links[q2]; if (L.sum / L.n < 1 && (!weak || L.sum / L.n < weak.sum / weak.n)) weak = L; }
+      for (q2 in links) { var L = links[q2]; if (L.sum / L.n < 1 && (!weak || L.sum / L.n < weak.sum / weak.n) && !unlike(L.a, L.b)) weak = L; }
       if (!weak) break;
       var from = weak.b, to = weak.a, old = links; links = {};
       for (k2 = 0; k2 < n; k2++) if (id[k2] === from) id[k2] = to;
+      area[to] = area[to].concat(area[from]); if (floor) paint[to] = floor(area[to]);
       for (q2 in old) {
         var M = old[q2], x = M.a === from ? to : M.a, y = M.b === from ? to : M.b; if (x === y) continue;
         var key = Math.min(x, y) + ',' + Math.max(x, y), t = links[key] || (links[key] = { a: Math.min(x, y), b: Math.max(x, y), sum: 0, n: 0 });
@@ -909,7 +924,7 @@
     }
     if (sets.length < 3 || sets.length > n / 3) return []; // too many to be a proper reading
     tone = floors(img, G.S, cols, rows);
-    var light = function (k) { return tone[k][2]; }, cool = function (k) { return tone[k][1] - tone[k][0]; }, mid = median(tone.map(function (_, k) { return k; }).filter(function (k) { return id[k] >= 0; }).map(cool));
+    var light = function (k) { return tone[k][2]; }, cool = function (k) { return tone[k][1] - tone[k][0]; };
     var lum = median(tone.map(function (t) { return t[2]; })), next = sets.map(function () { return {}; });
     for (k = 0; k < n; k++) [k % cols ? k - 1 : -1, k - cols].forEach(function (q) { if (q >= 0 && id[q] >= 0 && id[k] >= 0 && id[q] !== id[k]) next[id[k]][id[q]] = next[id[q]][id[k]] = 1; });
     function differ(A, B) { // compare the closest squares, because the light changes across the page
@@ -922,26 +937,39 @@
     var tint = G.checked && knownNotes ? floors(img, knownNotes.S, cols, rows) : null;
     // Strong light bleaches the pale tint away. Then only the map's own colours can tell.
     if (tint && median(tint.map(function (t) { return t[2] + Math.max(0, t[0], t[1]); })) > Math.log(248)) tint = null;
-    function tinted(g) {
+    // How much bluer a piece is than the squares beside it. Comparing side by side allows for shadows and coloured light.
+    function bluer(g, from) {
       var by = [];
       sets[g].forEach(function (c) {
         [c % cols ? c - 1 : -1, c % cols < cols - 1 ? c + 1 : -1, c - cols, c + cols].forEach(function (q) {
-          if (q >= 0 && q < n && id[q] >= 0 && id[q] !== g && R.cells[c].state !== 'blocked' && R.cells[q].state !== 'blocked') by.push(tint[c][1] - tint[c][0] - tint[q][1] + tint[q][0]);
+          if (q >= 0 && q < n && id[q] >= 0 && id[q] !== g && R.cells[c].state !== 'blocked' && R.cells[q].state !== 'blocked') by.push(from[c][1] - from[c][0] - from[q][1] + from[q][0]);
         });
       });
-      return by.length > 0 && median(by) > 0.018;
+      return by.length ? median(by) : 0;
+    }
+    // How different the colours of two pieces may be. Shadows and the light can change one piece a good deal, so allow more
+    // when the notes grid shows that both are sea, and a little more when they are the closest match for each other.
+    function limit(a, b) {
+      if (!tint) return 0.09;
+      var x = bluer(a, tint), y = bluer(b, tint), low = Math.min(x, y); return low > 0.018 ? 0.2 : low > 0.009 && x + y > 0.036 ? 0.1 : 0;
+    }
+    // Without a notes grid, the sea is the bluest floor there is. That rules out two patches of grey shore, for example.
+    var bluest = Math.max.apply(null, sets.filter(function (s) { return s.length > 2; }).map(function (s) { return median(s.map(cool)); }));
+    function alone(a, b, df) { // no other room comes close to matching a as well as b does
+      return sets.every(function (s, c) { return c === a || c === b || s.length < 2 || differ(sets[a], s) > df * 1.4; });
     }
     var join = sets.map(function (_, k) { return k; });
     for (a = 0; a < sets.length; a++) for (b = a + 1; b < sets.length; b++) {
-      if (tint && !(tinted(a) && tinted(b))) continue;
+      var most = limit(a, b); if (!most || (!tint && Math.max(median(sets[a].map(cool)), median(sets[b].map(cool))) < bluest - 0.04)) continue;
       if (next[a][b] || !Object.keys(next[a]).some(function (z) { return next[b][z]; })) continue;
-      if (median(sets[a].map(cool)) < mid - 0.03 || median(sets[b].map(cool)) < mid - 0.03) continue; // sand, wood and grass are not sea
+      if (!tint && Math.min(bluer(a, tone), bluer(b, tone)) < 0.01) continue; // sand, wood and grass are not sea
       if (Math.min(median(sets[a].map(light)), median(sets[b].map(light))) < lum - 0.8) continue; // nearly black: off the page
       var df = differ(sets[a], sets[b]);
-      if (df < 0.07) { var was = join[b], now = join[a]; join = join.map(function (x) { return x === was ? now : x; }); }
+      if (!tint && df >= most && df < 0.11 && alone(a, b, df) && alone(b, a, df)) most = 0.11;
+      if (df < most) { var was = join[b], now = join[a]; join = join.map(function (x) { return x === was ? now : x; }); }
     }
     // Bluest first, as that is most likely to be the sea.
-    return sets.map(function (s, g) { return g; }).sort(function (a, b) { return median(sets[b].map(cool)) - median(sets[a].map(cool)); }).map(function (g) { return sets.filter(function (_, k) { return join[k] === g; }).map(function (s) { return s[0]; }); }).filter(function (g) { return g.length > 1 && g.length < 5; });
+    return sets.map(function (s, g) { return g; }).sort(function (a, b) { return median(sets[b].map(cool)) - median(sets[a].map(cool)); }).map(function (g) { return sets.filter(function (_, k) { return join[k] === g; }).map(function (s) { return s[0]; }); }).filter(function (g) { return g.length > 1 && g.length < 5; }).slice(0, tint ? 6 : 1);
   }
   function pack(G, R) {
     var pts = [], i, j;
