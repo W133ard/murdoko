@@ -1,4 +1,4 @@
-# Murdoko, version 12
+# Murdoko, version 13
 
 Photograph a printed grid deduction puzzle, then solve it on your phone or tablet. Place a letter and Murdoko crosses out the rest of its row and column for you.
 
@@ -45,6 +45,17 @@ Reading clues is optional and off until you turn it on.
 
 The first time you read a clue page, the app downloads a text reader of up to 7 MB, so you may want to be on Wi-Fi. After that it works offline. It reads English only.
 
+### Stone Age puzzles
+
+Some puzzles have task squares: squares with a thick coloured border and an icon, where only someone with the matching task can stand. This is off unless you turn it on, and other puzzles are not affected.
+
+1. After taking the photo, turn on **Stone Age puzzle** on the Check the grid screen. For a blank grid, tick the same option when you choose its size.
+2. Compare the task squares it found with the page. To correct them, tap **Fix grid**, then **Task squares**.
+3. Under the letters, set how many people have each task. The puzzle tells you this.
+4. When you work out someone's task, pick their letter and choose it under **Task for**. Task squares that person cannot use are shaded, and the ones that match are lit up.
+
+Placing someone on a task square gives them that task. Murdoko stops you putting the wrong person there, but it does not work out the answer. If you forgot to turn it on, use **Stone Age tasks** in **Fix grid**, then add the squares by hand.
+
 ### Rooms
 
 - Tap a room in the list to pick it out on the map, see how many squares are free, and give it a name.
@@ -64,6 +75,7 @@ A grid 6 across by 5 down has 5 people, and one column stays empty. Murdoko sets
 
 - Scans can be wrong, most often on blurred, very dark or very bright photos, or without the notes grid. Check the grid before you start.
 - Clue reading makes mistakes too, so compare the clues with the page.
+- Task squares were developed from one printed page, which shows two of the five colours on a map. The others were tested on altered copies of photos. Pale borders on a pale floor are the most likely to be missed.
 - The scan was developed on a small number of pages, so new ones may do worse.
 - Murdoko does not check your answer or tell you who did it.
 

@@ -7,6 +7,7 @@
  *   4. Snap that surface to the printed lines, then work out the outer edge.
  *      A small mesh on top of it follows bends too sharp for one surface, such as a page near the spine.
  *   5. Read each cell (blocked / open / outside) and each heavy border.
+ *   For Stone Age puzzles only, when the person says it is one, also look for task squares: a thick coloured band just inside the square, with an icon over its top left corner.
  */
 (function (root) {
   'use strict';
@@ -215,6 +216,7 @@
 
   /* Look across one cell edge. Returns where the line sits, how dark it is relative to its
      surroundings, how wide it is, and what share of the edge actually has a line. */
+  var stone = false; // a Stone Age puzzle, which has task squares; nothing about them is looked for otherwise
   var quick = false; // coarser sampling while trying out grid sizes
   function probeEdge(px, S, u0, v0, u1, v1, reach) {
     var a = at(S, u0, v0), b = at(S, u1, v1), dx = b[0] - a[0], dy = b[1] - a[1], L = Math.hypot(dx, dy) || 1;
@@ -469,6 +471,15 @@
       }
       c.darkness = n / N / N;
     });
+    // A task square is one somebody can stand on. Its band and icon would otherwise pass for a dark object and for borders.
+    var tasks = stone && kind === 'picture' ? taskSquares(img, S, cols, rows, out, hE, vE, bright) : {};
+    Object.keys(tasks).forEach(function (k) {
+      // Measure its borders again close in, short of the band, and on the top and left only past the icon.
+      k = +k; cells[k].darkness = 0; var i = k % cols, j = k / cols | 0;
+      [[vE[j], i, i, j + 0.5, i, j + 1, 2], [vE[j], i + 1, i + 1, j, i + 1, j + 1, 1], [hE[j], i, i + 0.5, j, i + 1, j, 2], [hE[j + 1], i, i, j + 1, i + 1, j + 1, 1]].forEach(function (q) {
+        var near = probeEdge(px, S, q[2], q[3], q[4], q[5], 0.08 * q[6]); near.weight /= q[6]; q[0][q[1]] = near;
+      });
+    });
 
     // Lighting falls off across the page, so compare each cell with a fitted 'plain paper' level.
     var paper = paperLevel(inside, cols, rows);
@@ -482,22 +493,22 @@
       } else {
         // Illustrated map: solid objects are mostly drawn dark. This is only a first guess.
         c.state = c.darkness > 0.16 ? 'blocked' : 'open';
-        c.sure = Math.min(1, Math.abs(c.darkness - 0.16) / 0.08);
+        c.sure = tasks[k] ? 1 : Math.min(1, Math.abs(c.darkness - 0.16) / 0.08);
       }
     });
     /* On the colour map a border may be drawn well inside the line, as round a boat, or be hidden by artwork. So also look
        further to each side of the line, and count a change of floor colour as a sign of a border. Dark objects hide the
        floor, so next to those the colour says little either way. */
-    var tone = kind === 'picture' ? floors(img, S, cols, rows) : null;
+    var tone = kind === 'picture' ? floors(img, S, cols, rows, tasks) : null;
     var walls = heavy(hE, vE, out, cols, rows, tone && function (a, b, e, cut) {
-      var i = b % cols, j = b / cols | 0, wide = a === b - 1 ? probeEdge(px, S, i, j, i, j + 1, 0.24) : probeEdge(px, S, i, j, i + 1, j, 0.24);
+      var i = b % cols, j = b / cols | 0, wide = tasks[a] || tasks[b] ? e : a === b - 1 ? probeEdge(px, S, i, j, i, j + 1, 0.24) : probeEdge(px, S, i, j, i + 1, j, 0.24);
       var hidden = cells[a].darkness > 0.16 || cells[b].darkness > 0.16, change = hidden ? 0.03 : Math.min(0.1, Math.hypot(tone[a][0] - tone[b][0], tone[a][1] - tone[b][1]));
       return (e.weight + wide.weight) / 2 / (cut || 1) / 1.25 + 4 * change;
     }, tone && function (list) { // floor colour of a whole area, once it is big enough to tell
       var clear = list.filter(function (k) { return cells[k].darkness <= 0.16; }); if (list.length < 6 || clear.length < 3) return null;
       return [0, 1].map(function (z) { return median(clear.map(function (k) { return tone[k][z]; })); });
     });
-    return { cells: cells, split: split, kind: kind, rough: rough, plain: plain, walls: walls };
+    return { cells: cells, split: split, kind: kind, rough: rough, plain: plain, walls: walls, tasks: tasks };
 
     function ring(ci, cj) { // rounded outline a little inside the cell: something you may stand on
       var sides = 0;
@@ -569,7 +580,7 @@
     rim = median(rim.filter(function (x) { return x > 0; }));
     var s = all.sort(num), best = 0.12, cut = rim * 0.6; // smaller gaps are only noise
     for (var k = 1; k < s.length; k++) {
-      var mid = (s[k] + s[k - 1]) / 2;
+      var mid = (s[k] + s[k - 1]) / 2; if (stone && sign && s[k - 1] < rim * 0.5 && s[k] > rim * 0.75) mid = Math.min(mid, rim * 0.74); // a gap this clear counts, even if its middle is a little high
       if (mid > rim * 0.22 && mid < rim * 0.75 && (s[k] - s[k - 1]) / mid > best) { best = (s[k] - s[k - 1]) / mid; cut = mid; }
     }
     /* Rooms: begin with every cell on its own and keep joining the two neighbours with the weakest
@@ -681,7 +692,10 @@
       moved = false; seen[[pick.cols, pick.rows]] = 1;
       [[1, 0], [-1, 0], [0, 1], [0, -1]].map(function (d) { return [pick.cols + d[0], pick.rows + d[1]]; }).forEach(function (d) {
         if (seen[d] || Math.min(d[0], d[1]) < 3 || Math.max(d[0], d[1]) > 16) return;
-        seen[d] = 1; var a = attempt(d[0], d[1]); if (a.fit > pick.fit + 0.01) { pick = a; moved = true; }
+        seen[d] = 1;
+        // Nearly square maps do not gain or lose a line in one direction only, unless the squares stay close to square.
+        if (stone && Math.abs(Math.log(shape * d[1] / d[0])) > Math.max(0.2, Math.abs(Math.log(shape * pick.rows / pick.cols)))) return;
+        var a = attempt(d[0], d[1]); if (a.fit > pick.fit + 0.01) { pick = a; moved = true; }
       });
     }
     quick = false;
@@ -718,6 +732,8 @@
         var b = box(G); G.area = (b[2] - b[0]) * (b[3] - b[1]); if (G.fit > (G.kind === 'notes' ? 0.4 : 0.6)) list.push(G);
       });
     }
+    // Cloth and other busy textures can pass for a grid. They read as almost nothing but tiny blocked rooms, so they go if anything better was found.
+    if (list.some(function (G) { return !muddle(G); })) list = list.filter(function (G) { return !muddle(G); });
     list.sort(function (a, b) { return worth(b) - worth(a); });
     var keep = [];
     list.forEach(function (G) { if (!keep.some(function (k) { return overlap(k, G) > 0.3; })) keep.push(G); });
@@ -738,6 +754,12 @@
     return maps.concat(notes).filter(function (G) { return G.area > least; }).slice(0, 6);
   }
   function checkAgainst(map, note) { map.checked = true; map.read.cells = note.read.cells; map.read.walls = note.read.walls; }
+  function muddle(G) {
+    var n = G.cols * G.rows, id = [], rooms = 0, k, C = G.cols, R = G.read; for (k = 0; k < n; k++) id.push(-1);
+    for (k = 0; k < n; k++) if (id[k] < 0) { rooms++; var todo = [k]; id[k] = k; while (todo.length) { var c = todo.pop(), i = c % C, j = c / C | 0;
+      [[i > 0, c - 1, R.walls.v[j][i]], [i < C - 1, c + 1, R.walls.v[j][i + 1]], [j > 0, c - C, R.walls.h[j][i]], [j < G.rows - 1, c + C, R.walls.h[j + 1][i]]].forEach(function (q) { if (q[0] && !q[2] && id[q[1]] < 0) { id[q[1]] = k; todo.push(q[1]); } }); } }
+    return G.kind === 'picture' && n >= 25 && rooms > n * 0.5;
+  }
   function worth(G) { return Math.pow(G.fit, G.kind === 'notes' ? 3 : 6) * Math.sqrt(G.area) * G.cols * G.rows; }
   function alike(a, b) { var n = 0; a.forEach(function (c, k) { if ((c.state === 'blocked') === (b[k].state === 'blocked')) n++; }); return n / a.length; }
 
@@ -857,6 +879,7 @@
   var photo = null, knownNotes = null;
   function handle(m) {
     if (m.img) photo = m.img;
+    stone = !!m.stone;
     if (m.type === 'detect') return detect(photo).map(function (G) { return pack(G, G.read); });
     if (m.type === 'straighten') return straighten(photo, m.cols, m.rows, m.size);
     if (m.type === 'flatten') return flatten(photo, m.grid, m.size);
@@ -891,12 +914,77 @@
     }
     return { width: W, height: H, data: out };
   }
-  function floors(img, S, cols, rows) { // floor colour of each square, leaving out its dark outlines
+  /* Task squares. The band runs about 4 to 15 hundredths of a square in from the edge. It has to be one even colour on at
+     least three sides, unlike the floor inside it, close to one of the five printed colours, and have an icon at the top left.
+     A rug or chair with floor showing all round it fails, because there the band matches the floor next door. */
+  var TASKS = { // log(red / green), log(blue / green), log(brightness against the lightest parts of the map)
+    hunter: [0.39, -0.23, -0.1], fisher: [-0.03, 0.17, 0], toolmaker: [0.09, -0.31, 0.2], gatherer: [0.52, 0.31, -0.52], wolf: [0.06, 0, 0.27]
+  };
+  function taskSquares(img, S, cols, rows, out, hE, vE, bright) {
+    var w = img.width, h = img.height, d = img.data, found = {}, k, rim = [], i, j;
+    for (i = 0; i < cols; i++) rim.push(hE[0][i].weight, hE[rows][i].weight); for (j = 0; j < rows; j++) rim.push(vE[j][0].weight, vE[j][cols].weight);
+    rim = median(rim);
+    function colour(u, v) {
+      var p = at(S, u, v), o = (Math.max(0, Math.min(h - 1, Math.round(p[1]))) * w + Math.max(0, Math.min(w - 1, Math.round(p[0])))) * 4, r = d[o] + 4, g = d[o + 1] + 4, b = d[o + 2] + 4;
+      return [Math.log(r / g), Math.log(b / g), Math.log((r * 77 + g * 150 + b * 29) / 256 / bright)];
+    }
+    function mid(a) { return [0, 1, 2].map(function (z) { return median(a.map(function (c) { return c[z]; })); }); }
+    function gap(a, b) { return Math.hypot(a[0] - b[0], a[1] - b[1], 0.5 * (a[2] - b[2])); }
+    function strip(i, j, side, d0, d1) { // the top and left sides start half way along, clear of the icon
+      var a = [], n, t, q; for (n = 0; n < 4; n++) for (t = 0; t < 16; t++) {
+        q = d0 + (d1 - d0) * n / 3; var f = side % 2 ? 0.2 + 0.64 * t / 15 : 0.52 + 0.32 * t / 15;
+        a.push(side === 0 ? colour(i + f, j + q) : side === 1 ? colour(i + 1 - q, j + f) : side === 3 ? colour(i + f, j + 1 - q) : colour(i + q, j + f));
+      } return a;
+    }
+    function inner(i, j) { var a = []; for (var s = 0; s < 4; s++) a = a.concat(strip(i, j, s, 0.22, 0.3)); return mid(a); }
+    // The palest parts of a map are its name plates, so their colour says how warm or cool the light is. Small differences are left alone.
+    var pale = [], warm = [0, 0], a0, b0; for (b0 = 0.05; b0 < rows; b0 += 0.06) for (a0 = 0.05; a0 < cols; a0 += 0.06) if (!out[(b0 | 0) * cols + (a0 | 0)]) pale.push(colour(a0, b0));
+    pale.sort(function (x, y) { return y[2] - x[2]; }); pale = mid(pale.slice(0, Math.max(1, pale.length * 0.025 | 0)));
+    var tintX = pale[0] - 0.04, tintY = pale[1] + 0.08, size = Math.hypot(tintX, tintY), part = size > 0.05 ? Math.min(0.3, size - 0.05) / size : 0; warm = [tintX * part, tintY * part];
+    var inside = [], cand = {}; for (k = 0; k < cols * rows; k++) inside.push(inner(k % cols, k / cols | 0));
+    for (k = 0; k < cols * rows; k++) {
+      if (out[k]) continue; i = k % cols; j = k / cols | 0;
+      // The grid may sit a little off the print, so try each side at three depths.
+      var bands = [0, 1, 2, 3].map(function (s) { return [0, -0.03, 0.03].map(function (o) { var a = strip(i, j, s, 0.07 + o, 0.12 + o); return { a: a, m: mid(a) }; }); }), best = null;
+      bands.forEach(function (from) {
+        var on = [];
+        bands.forEach(function (side, s) {
+          var b = side.slice().sort(function (x, y) { return gap(x.m, from[0].m) - gap(y.m, from[0].m); })[0]; if (gap(b.m, from[0].m) > 0.17) return;
+          // An icon can lie over a good part of the top and left sides.
+          if (b.a.filter(function (c) { return gap(c, b.m) < 0.17; }).length >= b.a.length * (s === 0 || s === 2 ? 0.35 : 0.55)) on.push({ s: s, a: b.a });
+        });
+        if (!best || on.length > best.length) best = on;
+      });
+      if (best.length < 3) continue;
+      var band = mid([].concat.apply([], best.map(function (q) { return q.a; })));
+      var all4 = [].concat.apply([], best.map(function (q) { return q.a; })), flat = all4.filter(function (c) { return gap(c, band) < 0.08; }).length / all4.length;
+      // Flat printed colour may be closer to the floor it surrounds than anything with a texture to it.
+      if (best.filter(function (q) { return gap(mid(strip(i, j, q.s, 0.22, 0.3)), band) > (flat > 0.75 ? 0.1 : 0.14); }).length < 3) continue;
+      var icon = 0, N = 14; for (var a = 0; a < N; a++) for (var b = 0; b < N; b++) { var c = colour(i + 0.03 + 0.37 * a / (N - 1), j + 0.03 + 0.37 * b / (N - 1)); if (gap(c, band) > 0.17 && gap(c, inside[k]) > 0.17) icon++; }
+      if (icon < N * N * 0.2) continue;
+      var name = '', low = 0.17; Object.keys(TASKS).forEach(function (t) { var q = TASKS[t], g = gap(band, [q[0] + warm[0], q[1] + warm[1], q[2]]); if (g < low) { low = g; name = t; } });
+      if (name) cand[k] = { name: name, band: band };
+    }
+    // Where the same colour carries on into the square next door, across a thin line, it is the floor and not a band.
+    for (var again = true; again;) {
+      again = false;
+      Object.keys(cand).forEach(function (k) {
+        k = +k; var q = cand[k], i = k % cols, j = k / cols | 0;
+        if ([[i > 0, k - 1, vE[j][i], 1], [i < cols - 1, k + 1, vE[j][i + 1], 2], [j > 0, k - cols, hE[j][i], 3], [j < rows - 1, k + cols, hE[j + 1][i], 0]].some(function (z) {
+          if (!z[0] || out[z[1]] || z[2].weight > rim * 0.5 || (cand[z[1]] && cand[z[1]].name === q.name)) return false;
+          return gap(inside[z[1]], q.band) < 0.09 || gap(mid(strip(z[1] % cols, z[1] / cols | 0, z[3], 0.07, 0.12)), q.band) < 0.09;
+        })) { delete cand[k]; again = true; }
+      });
+    }
+    Object.keys(cand).forEach(function (k) { found[k] = cand[k].name; });
+    return found;
+  }
+  function floors(img, S, cols, rows, tasks) { // floor colour of each square, leaving out its dark outlines
     var w = img.width, h = img.height, d = img.data, tone = [], k, a, b;
     for (k = 0; k < cols * rows; k++) {
-      var pts = [], s = [0, 0, 0], N = 12;
+      var pts = [], s = [0, 0, 0], N = 12, from = tasks && tasks[k] ? 0.24 : 0.16, span = 1 - 2 * from; // inside a task square's band
       for (a = 0; a < N; a++) for (b = 0; b < N; b++) {
-        var p = at(S, k % cols + 0.16 + 0.68 * a / (N - 1), (k / cols | 0) + 0.16 + 0.68 * b / (N - 1));
+        var p = at(S, k % cols + from + span * a / (N - 1), (k / cols | 0) + from + span * b / (N - 1));
         var o = (Math.max(0, Math.min(h - 1, Math.round(p[1]))) * w + Math.max(0, Math.min(w - 1, Math.round(p[0])))) * 4; pts.push([d[o] + 1, d[o + 1] + 1, d[o + 2] + 1]);
       }
       pts.sort(function (x, y) { return x[0] + x[1] + x[2] - y[0] - y[1] - y[2]; });
@@ -923,7 +1011,7 @@
       sets.push(set);
     }
     if (sets.length < 3 || sets.length > n / 3) return []; // too many to be a proper reading
-    tone = floors(img, G.S, cols, rows);
+    tone = floors(img, G.S, cols, rows, R.tasks);
     var light = function (k) { return tone[k][2]; }, cool = function (k) { return tone[k][1] - tone[k][0]; };
     var lum = median(tone.map(function (t) { return t[2]; })), next = sets.map(function () { return {}; });
     for (k = 0; k < n; k++) [k % cols ? k - 1 : -1, k - cols].forEach(function (q) { if (q >= 0 && id[q] >= 0 && id[k] >= 0 && id[q] !== id[k]) next[id[k]][id[q]] = next[id[q]][id[k]] = 1; });
@@ -975,7 +1063,7 @@
     var pts = [], i, j;
     for (j = 0; j <= G.rows; j++) for (i = 0; i <= G.cols; i++) pts.push(at(G.S, i, j));
     return { cols: G.cols, rows: G.rows, S: G.S, pts: pts, kind: G.kind || R.kind, corners: corners(G), walls: R.walls, checked: !!G.checked, fit: G.fit || 0, split: splitAreas(photo, G, R),
-      cells: R.cells.map(function (c) { return { state: c.state, sure: c.sure }; }) };
+      cells: R.cells.map(function (c, k) { var t = (R.tasks || {})[k] || ''; return { state: t && c.state !== 'object' ? 'open' : c.state, sure: t ? 1 : c.sure, task: t }; }) };
   }
   if (typeof WorkerGlobalScope !== 'undefined' && typeof self !== 'undefined' && self instanceof WorkerGlobalScope) {
     self.onmessage = function (e) {

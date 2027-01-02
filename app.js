@@ -15,6 +15,9 @@
  *     maybe:   [[0,2], ...]  room numbers the scan thinks are one room in pieces, until the person answers
  *     clues:   { on: true, by: { A: { name, text } }, all: 'clue for everyone', check: ['B'] }  only once clues are turned on;
  *              the text comes from a photo or the keyboard, so it is only ever shown as plain text
+ *     stone:   1 for a Stone Age puzzle, and then
+ *     tasks:   { cells: { cellIndex: 'hunter' }, count: { hunter: 2 }, who: { A: 'hunter', B: 'none' } }
+ *              task squares, how many people have each task, and what the person has worked out about each letter
  *     picture: data URL of the flattened map, or '',
  *     bent:    the picture as first saved, kept only after Straighten picture so it can be put back }
  */
@@ -114,6 +117,41 @@
     out.all = text(c.all, 400); if (Array.isArray(c.check)) out.check = c.check.filter(function (l) { return /^[A-Z]$/.test(l); }); return out;
   }
 
+  // ---------- Stone Age tasks ----------
+  // Only someone with a task can stand on a matching square. None of this shows unless the puzzle is marked as a Stone Age one.
+  var TASKS = [['hunter', 'Hunter'], ['fisher', 'Fisher'], ['toolmaker', 'Toolmaker'], ['gatherer', 'Gatherer'], ['wolf', 'Wolf Tamer']], TASK = {};
+  TASKS.forEach(function (t) { TASK[t[0]] = t[1]; });
+  var ICON = { // drawn for Murdoko
+    hunter: ['M7 3C18 6 18 18 7 21M7 3V21M3 12H21M17 8.5L21 12L17 15.5', 0], fisher: ['M2 12C6 5.5 13 5.5 17 12C13 18.5 6 18.5 2 12ZM16 12L22 7V17Z', 1],
+    toolmaker: ['M5 21L16 5', 0, 'M8 6C10 1 19 1 22 9L21 14C18 10 14 9 10.5 10.5Z'], gatherer: ['M3 12H21L18 21H6ZM5.5 9a2.5 2.5 0 1 0 5 0a2.5 2.5 0 1 0-5 0M13.5 9a2.5 2.5 0 1 0 5 0a2.5 2.5 0 1 0-5 0M9.5 5.5a2.5 2.5 0 1 0 5 0a2.5 2.5 0 1 0-5 0', 1],
+    wolf: ['M4 2L9.5 7H14.5L20 2V12L12 22L4 12Z', 1]
+  };
+  function badge(t) {
+    var b = el('span', 'badge t-' + t), ns = 'http://www.w3.org/2000/svg', v = document.createElementNS(ns, 'svg'), p = document.createElementNS(ns, 'path');
+    v.setAttribute('viewBox', '0 0 24 24'); v.setAttribute('aria-hidden', 'true'); p.setAttribute('d', ICON[t][0]); p.setAttribute('class', ICON[t][1] ? 'solid' : 'line'); v.appendChild(p);
+    if (ICON[t][2]) { p = document.createElementNS(ns, 'path'); p.setAttribute('d', ICON[t][2]); p.setAttribute('class', 'solid'); v.appendChild(p); } b.appendChild(v); return b;
+  }
+  function soundTasks(t, p) { // like clues, damaged ones are tidied and never stop a puzzle from opening
+    var out = { cells: {}, count: {}, who: {} }; function map(o) { return o && typeof o === 'object' ? o : {}; } t = map(t);
+    Object.keys(map(t.cells)).forEach(function (k) { if (/^\d+$/.test(k) && +k < p.cells.length && TASK.hasOwnProperty(t.cells[k])) out.cells[k] = t.cells[k]; });
+    Object.keys(map(t.count)).forEach(function (q) { var n = t.count[q]; if (TASK.hasOwnProperty(q) && Number.isInteger(n) && n >= 0 && n <= 26) out.count[q] = n; });
+    Object.keys(map(t.who)).forEach(function (l) { if (p.letters.indexOf(l) >= 0 && (t.who[l] === 'none' || TASK.hasOwnProperty(t.who[l]))) out.who[l] = t.who[l]; });
+    return out;
+  }
+  function taskAt(k) { return P.stone && P.tasks.cells[k] || ''; }
+  function taskOf(l) { return P.stone ? P.tasks.who[l] || (P.placed[l] !== undefined ? taskAt(P.placed[l]) : '') : ''; } // standing on a task square gives it away
+  function holders(t, but) { return P.letters.filter(function (l) { return l !== but && taskOf(l) === t; }); }
+  function and(list) { return list.length < 2 ? list.join('') : list.slice(0, -1).join(', ') + ' and ' + list[list.length - 1]; }
+  function full(t, l) { // why l cannot be one more person with task t, or ''
+    var n = P.tasks.count[t], have = holders(t, l); if (n === undefined || have.length < n) return '';
+    return !n ? 'Nobody is a ' + TASK[t] + ' in this puzzle.' : n === 1 ? have[0] + ' is the only ' + TASK[t] + '.' : 'The ' + n + ' ' + TASK[t] + 's are ' + and(have) + '.';
+  }
+  function barred(k, l) { // why l cannot stand on the task square k, or ''
+    var t = taskAt(k), w = t && P.tasks.who[l]; if (!t || w === t) return '';
+    return w ? l + (w === 'none' ? ' has no task' : ' is a ' + TASK[w]) + ', so cannot be on a ' + TASK[t] + ' square.' : full(t, l);
+  }
+  function setStone(p, on) { if (on) { p.stone = 1; p.tasks = soundTasks(p.tasks, p); } else delete p.stone; }
+
   // ---------- home ----------
   function home() {
     show('home');
@@ -135,6 +173,7 @@
     });
   }
   $('blank').addEventListener('click', function () {
+    $('blankStone').checked = false;
     ask('How big is the grid?', 'Create', true).then(function (y) {
       if (!y) return;
       function size(id) { return Math.max(3, Math.min(20, Math.round(+$(id).value) || 9)); }
@@ -143,7 +182,8 @@
       var h = [], v = [], a, b;
       for (a = 0; a <= m; a++) { h.push([]); for (b = 0; b < n; b++) h[a].push(a === 0 || a === m ? 1 : 0); }
       for (a = 0; a < m; a++) { v.push([]); for (b = 0; b <= n; b++) v[a].push(b === 0 || b === n ? 1 : 0); }
-      play(newPuzzle(n, m, cells, { h: h, v: v }, ''), 'edit');
+      var p = newPuzzle(n, m, cells, { h: h, v: v }, ''); if ($('blankStone').checked) { setStone(p, true); paint = 'task'; }
+      play(p, 'edit');
     });
   });
   // Number the rooms by walking from square to square wherever no heavy border is in the way.
@@ -188,12 +228,12 @@
     var f = p.frame || { cols: C, rows: p.rows, x: 0, y: 0 }, was = people(Math.min(C, p.rows)), now = people(Math.min(cols, rows));
     p.frame = { cols: f.cols, rows: f.rows, x: f.x + x0, y: f.y + y0 };
     p.walls = { h: p.walls.h.slice(y0, y1 + 2).map(function (r) { return r.slice(x0, x1 + 1); }), v: p.walls.v.slice(y0, y1 + 1).map(function (r) { return r.slice(x0, x1 + 2); }) };
-    p.cells = squares(p.cells); p.rooms = squares(p.rooms); p.crosses = keyed(p.crosses, to); p.notes = keyed(p.notes, to);
+    p.cells = squares(p.cells); p.rooms = squares(p.rooms); p.crosses = keyed(p.crosses, to); p.notes = keyed(p.notes, to); if (p.tasks) p.tasks.cells = keyed(p.tasks.cells, to);
     Object.keys(p.placed).forEach(function (l) { var k = to(p.placed[l]); if (k < 0) delete p.placed[l]; else p.placed[l] = k; });
     p.hints = { c: keyed(p.hints.c, function (n) { return n - x0 < cols ? n - x0 : -1; }), r: keyed(p.hints.r, function (n) { return n - y0 < rows ? n - y0 : -1; }) };
     p.cols = cols; p.rows = rows;
     // Fewer rows can mean fewer people, unless the letters were chosen by hand or the spare ones are in use.
-    var spare = was.filter(function (l) { return now.indexOf(l) < 0; }), used = JSON.stringify([p.placed, p.notes, p.hints]);
+    var spare = was.filter(function (l) { return now.indexOf(l) < 0; }), used = JSON.stringify([p.placed, p.notes, p.hints, p.tasks ? Object.keys(p.tasks.who) : []]);
     if (p.letters.join('') === was.join('') && !spare.some(function (l) { return used.indexOf(l) >= 0; })) p.letters = now;
     return [dr && (dr === 1 ? 'a row' : dr + ' rows'), dc && (dc === 1 ? 'a column' : dc + ' columns')].filter(Boolean).join(' and ');
   }
@@ -206,6 +246,7 @@
   // ---------- scanner ----------
   var worker = null, jobs = {}, jobId = 0;
   function run(msg) {
+    msg.stone = !!scan.stone;
     return new Promise(function (ok, no) {
       if (worker === null) {
         try {
@@ -221,28 +262,35 @@
   function direct(msg, ok, no) { setTimeout(function () { try { if (!msg.img) msg.img = scan.img; ok(window.GridScan.handle(msg)); } catch (e) { no(e); } }, 60); }
 
   var scan = { img: null, found: [], at: 0, grid: null, token: 0 };
-  function busy(t) { $('busy').hidden = !t; if (t) $('busyText').textContent = t; $('use').disabled = !!t || !scan.grid; $('next').disabled = !!t; }
+  function busy(t) { $('busy').hidden = !t; if (t) $('busyText').textContent = t; $('use').disabled = !!t || !scan.grid; $('next').disabled = !!t; $('stoneOn').disabled = !!t; }
 
   function load(input) {
     var f = input.files && input.files[0]; input.value = '';
     if (!f) return;
     var url = URL.createObjectURL(f), im = new Image(), token = ++scan.token;
-    scan.found = []; scan.grid = null; scan.at = 0;
+    scan.found = []; scan.grid = null; scan.at = 0; scan.stone = scan.moved = false; $('stoneOn').checked = false;
     im.onerror = function () { URL.revokeObjectURL(url); toast('That file could not be opened as a photo. JPEG or PNG works best.'); };
     im.onload = function () {
+      if (token !== scan.token) return URL.revokeObjectURL(url);
       if (!im.naturalWidth || !im.naturalHeight) return im.onerror();
       var k = Math.min(1, 2000 / Math.max(im.naturalWidth, im.naturalHeight)), c = document.createElement('canvas');
       c.width = Math.round(im.naturalWidth * k); c.height = Math.round(im.naturalHeight * k);
       var x = c.getContext('2d'); x.imageSmoothingQuality = 'high'; x.drawImage(im, 0, 0, c.width, c.height); URL.revokeObjectURL(url);
       scan.canvas = c; scan.img = x.getImageData(0, 0, c.width, c.height);
-      show('scan'); $('found').textContent = ''; fitStage(); draw(); busy('Reading the grid');
-      run({ type: 'detect', img: scan.img }).then(function (list) {
-        if (token !== scan.token) return;
-        scan.found = list.filter(function (g) { return g.cols >= 3 && g.rows >= 3; }); choose(0);
-      }).catch(function () { if (token === scan.token) choose(0); });
+      show('scan'); $('found').textContent = ''; fitStage(); draw(); find();
     };
     im.src = url;
   }
+  function find() {
+    var token = ++scan.token; busy('Reading the grid');
+    run({ type: 'detect', img: scan.img }).then(function (list) {
+      if (token !== scan.token) return;
+      scan.found = list.filter(function (g) { return g.cols >= 3 && g.rows >= 3; }); choose(0);
+    }).catch(function () { if (token === scan.token) choose(0); });
+  }
+  $('stoneOn').addEventListener('change', function () { // start again, unless the corners or the size were set by hand
+    scan.stone = this.checked; if (!scan.canvas) return; if (scan.moved) reread(); else find();
+  });
   ['shoot', 'pick'].forEach(function (id) { $(id).addEventListener('change', function () { load(this); }); });
 
   function choose(i) {
@@ -260,6 +308,10 @@
     var d = Math.abs(cols - rows), line = cols > rows ? 'column' : 'row';
     return 'This grid is ' + cols + ' across by ' + rows + ' down, so it has ' + Math.min(cols, rows) + ' people and ' + (d === 1 ? 'one ' + line + ' stays' : d + ' ' + line + 's stay') + ' empty.';
   }
+  function taskCount(g) {
+    var list = TASKS.map(function (q) { var n = g.cells.filter(function (c) { return c.task === q[0]; }).length; return n ? n + ' ' + q[1] + (n === 1 ? ' square' : ' squares') : ''; }).filter(Boolean);
+    return list.length ? 'Task squares found: ' + and(list) + '. Compare them with the page.' : 'No task squares found. You can add them with Fix grid after you continue.';
+  }
   function report() {
     var g = scan.grid, t;
     $('nCols').textContent = scan.cols; $('nRows').textContent = scan.rows; $('next').hidden = scan.found.length < 2;
@@ -270,12 +322,13 @@
       t = (g.kind === 'picture' ? 'Found the colour map: ' : 'Found a notes grid: ') + g.cols + ' × ' + g.rows + ', ' + m + (m === 1 ? ' room, ' : ' rooms, ') + n + (n === 1 ? ' blocked square. ' : ' blocked squares. ');
       if (g.checked) t += 'The rooms and blocked squares were checked against the notes grid on the page.';
       else if (g.kind === 'picture') t += 'There was no matching notes grid to check against, so the rooms and blocked squares are a best guess. Check them after you continue.';
+      if (scan.stone) t += ' ' + taskCount(g);
       if (g.cols !== g.rows) t += ' ' + spare(g.cols, g.rows) + ' If the page is really square, change the size below.';
     }
     $('found').textContent = t;
   }
   function reread(e, resize) {
-    var token = ++scan.token, old = scan.grid; busy('Reading the grid');
+    var token = ++scan.token, old = scan.grid; scan.moved = true; busy('Reading the grid');
     run(resize && old ? { type: 'resize', grid: { S: old.S, cols: old.cols, rows: old.rows }, cols: scan.cols, rows: scan.rows } : { type: 'corners', corners: scan.q, cols: scan.cols, rows: scan.rows }).then(function (g) {
       if (token !== scan.token) return;
       scan.grid = g; if (resize) scan.q = g.corners.map(function (p) { return p.slice(); }); busy(''); report(); draw();
@@ -288,7 +341,7 @@
       $('nCols').textContent = scan.cols; $('nRows').textContent = scan.rows; if (!scan.grid || scan.cols !== scan.grid.cols || scan.rows !== scan.grid.rows) reread(null, true);
     });
   });
-  $('next').addEventListener('click', function () { choose((scan.at + 1) % scan.found.length); });
+  $('next').addEventListener('click', function () { scan.moved = false; choose((scan.at + 1) % scan.found.length); });
   $('scanBack').addEventListener('click', function () { scan.token++; home(); });
 
   function fitStage() {
@@ -306,6 +359,13 @@
         if (q.state !== 'blocked') return;
         var a = P(k % g.cols, k / g.cols | 0), b = P(k % g.cols + 1, (k / g.cols | 0) + 1);
         x.fillStyle = '#e4002b'; x.beginPath(); x.arc((a[0] + b[0]) / 2, (a[1] + b[1]) / 2, Math.max(4, Math.abs(b[0] - a[0]) * 0.17), 0, 7); x.fill();
+      });
+      if (scan.stone) g.cells.forEach(function (q, k) { // task squares
+        if (!q.task) return; var i = k % g.cols, j = k / g.cols | 0, m = [0, 1].map(function (z) { return (P(i, j)[z] + P(i + 1, j)[z] + P(i + 1, j + 1)[z] + P(i, j + 1)[z]) / 4; });
+        [['#1b1224', 0.15], [getComputedStyle(document.documentElement).getPropertyValue('--' + q.task), 0.09]].forEach(function (z) {
+          x.strokeStyle = z[0]; x.lineWidth = Math.max(2, Math.abs(P(i + 1, j)[0] - P(i, j)[0]) * z[1]); x.beginPath();
+          [P(i, j), P(i + 1, j), P(i + 1, j + 1), P(i, j + 1)].forEach(function (c) { x.lineTo(m[0] + (c[0] - m[0]) * 0.72, m[1] + (c[1] - m[1]) * 0.72); }); x.closePath(); x.stroke();
+        });
       });
       x.strokeStyle = '#e4002b'; x.lineWidth = 2;
       for (j = 0; j <= g.rows; j++) { x.beginPath(); for (i = 0; i <= g.cols; i++) x.lineTo(P(i, j)[0], P(i, j)[1]); x.stroke(); }
@@ -352,6 +412,7 @@
       if (f) url = jpeg(f);
       var p = newPuzzle(g.cols, g.rows, g.cells.map(function (q) { return q.state; }), { h: g.walls.h, v: g.walls.v }, url);
       p.maybe = (g.split || []).map(function (z) { return z.map(function (k) { return p.rooms[k]; }); });
+      if (scan.stone) { setStone(p, true); g.cells.forEach(function (q, k) { if (q.task) p.tasks.cells[k] = q.task; }); }
       unsure = {}; g.cells.forEach(function (q, k) { if (!g.checked && q.sure < 0.35 && q.state !== 'outside') unsure[k] = 1; });
       keepPhoto(p.id, scan.canvas);
       busy(''); play(p, g.kind === 'picture' && !g.checked ? 'edit' : 'place', true);
@@ -359,13 +420,14 @@
   });
 
   // ---------- board ----------
-  var P = null, mode = 'place', letter = 'A', paint = 'blocked', plain = false, zoom = 1, past = [], future = [], unsure = {}, nodes = [], room = 0, lit = -1, joining = false;
+  var P = null, mode = 'place', letter = 'A', paint = 'blocked', taskPaint = 'hunter', plain = false, zoom = 1, past = [], future = [], unsure = {}, nodes = [], room = 0, lit = -1, joining = false;
   var PAINTS = [['blocked', 'Blocked'], ['open', 'Open'], ['object', 'Object you can be on'], ['outside', 'Not part of grid'], ['room', 'Rooms']];
   var HINT = {
     place: 'Pick a letter, then tap its square. Know only the column or row? Tap the slot above it or to its right.',
     note: 'Pick a letter, then tap squares, column tops or row ends where that person might be.',
     cross: 'Tap a square nobody can be in, or drag across several. Tap again to clear it.',
     edit: 'Pick what a square should be, then tap it or drag across several.',
+    task: 'Pick a task, then tap or drag over its squares. Only someone with that task can stand there.',
     room: 'Pick a room, then tap or drag over its squares. The borders follow. A room can be in separate pieces, such as sea on both sides of a boat.'
   };
   function play(p, m, fresh) {
@@ -373,6 +435,7 @@
     if (!p.hints) p.hints = { c: {}, r: {} }; // puzzles saved by version 1
     if (!p.rooms) { p.rooms = roomsFrom(p.cols, p.rows, p.cells, p.walls); p.names = {}; } // versions 1 and 2
     if (p.clues) { p.clues = soundClues(p.clues); if (!p.clues) delete p.clues; }
+    if (p.stone) p.tasks = soundTasks(p.tasks, p); else if (paint === 'task') paint = 'blocked';
     room = 0; lit = -1; joining = false; clueOpen = false;
     P = p; mode = m || 'place'; plain = false; zoom = 1; past = []; future = []; edges(p); letter = p.letters.filter(function (l) { return p.placed[l] === undefined; })[0] || p.letters[0];
     $('title').value = p.title; $('picker').hidden = true; save(p); show('play'); build(); paintAll();
@@ -407,8 +470,8 @@
     if (p.tidy) return; var before = state(), gone = trim(p); p.tidy = 1; if (!gone) return;
     past.push(before); unsure = {}; toast('Took off ' + gone + ' outside the grid. Undo puts it back.');
   }
-  function state() { return JSON.stringify([P.cells, P.walls, P.placed, P.crosses, P.notes, P.letters, P.hints, P.rooms, P.names, P.maybe || [], P.cols, P.rows, P.frame || null]); }
-  function restore(s) { var a = JSON.parse(s); P.cells = a[0]; P.walls = a[1]; P.placed = a[2]; P.crosses = a[3]; P.notes = a[4]; P.letters = a[5]; P.hints = a[6]; P.rooms = a[7]; P.names = a[8]; P.maybe = a[9]; joining = false;
+  function state() { return JSON.stringify([P.cells, P.walls, P.placed, P.crosses, P.notes, P.letters, P.hints, P.rooms, P.names, P.maybe || [], P.cols, P.rows, P.frame || null, P.stone || 0, P.tasks || null]); }
+  function restore(s) { var a = JSON.parse(s); P.cells = a[0]; P.walls = a[1]; P.placed = a[2]; P.crosses = a[3]; P.notes = a[4]; P.letters = a[5]; P.hints = a[6]; P.rooms = a[7]; P.names = a[8]; P.maybe = a[9]; if (a[13]) P.stone = 1; else delete P.stone; if (a[14]) P.tasks = a[14]; else delete P.tasks; joining = false;
     if (a[10] !== P.cols || a[11] !== P.rows) { P.cols = a[10]; P.rows = a[11]; if (a[12]) P.frame = a[12]; else delete P.frame; unsure = {}; build(); } if (P.letters.indexOf(letter) < 0) letter = P.letters[0]; }
   function change(fn) { var b = state(), size = P.cols + ',' + P.rows; fn(); if (state() === b) return; if (size !== P.cols + ',' + P.rows) build(); past.push(b); if (past.length > 200) past.shift(); future = []; save(P); paintAll(); }
   $('undo').addEventListener('click', function () { if (past.length) { future.push(state()); restore(past.pop()); save(P); paintAll(); } });
@@ -449,7 +512,7 @@
     var out = {}, cs = lines('c', letter), rs = lines('r', letter);
     if (mode === 'edit' || P.placed[letter] !== undefined || (!cs.length && !rs.length)) return out;
     P.cells.forEach(function (st, k) {
-      if (st === 'blocked' || st === 'outside' || at[k] || P.crosses[k] || taken(k)) return;
+      if (st === 'blocked' || st === 'outside' || at[k] || P.crosses[k] || taken(k) || barred(k, letter)) return;
       if ((!cs.length || cs.indexOf(k % P.cols) >= 0) && (!rs.length || rs.indexOf(k / P.cols | 0) >= 0)) out[k] = 1;
     });
     return out;
@@ -478,14 +541,17 @@
       if (l) { rowsOn[k / P.cols | 0] = 1; colsOn[k % P.cols] = 1; }
       if (who && st !== 'blocked' && mode !== 'edit') c += ' off'; else if (P.crosses[k] && !l && mode !== 'edit') c += ' x';
       if (could[k]) c += ' could';
+      var task = taskAt(k), bar = task && !l && !who && mode !== 'edit' && mode !== 'cross' && P.placed[letter] === undefined ? barred(k, letter) : '';
+      if (task) c += ' task'; if (bar) c += ' bar'; else if (task && !l && !who && !P.crosses[k] && (mode === 'place' || mode === 'note') && P.placed[letter] === undefined && P.tasks.who[letter] === task) c += ' mine';
       if (lit >= 0 && P.rooms[k] !== lit) c += ' dim';
       if (mode === 'edit' && paint === 'room' && P.rooms[k] === room) c += ' picked';
       n.style.setProperty('--room', st === 'outside' ? 'transparent' : tint[P.rooms[k]] || 'transparent');
       if (mode === 'edit' && unsure[k]) c += ' unsure';
       n.className = c; n.textContent = '';
       if (l) n.appendChild(el('b', '', l)); else if (P.notes[k] && !who && mode !== 'edit') n.appendChild(el('i', '', P.notes[k]));
+      if (task) { n.appendChild(el('span', 'ring t-' + task)); n.appendChild(badge(task)); }
       n.disabled = false; n.tabIndex = st === 'outside' && mode !== 'edit' ? -1 : 0;
-      n.setAttribute('aria-label', 'Row ' + ((k / P.cols | 0) + 1) + ', column ' + (k % P.cols + 1) + ': ' + (l ? l + ' is here' : st === 'blocked' ? 'blocked' : st === 'outside' ? 'not part of the grid' : who ? 'ruled out by ' + who : P.crosses[k] ? 'crossed out' : 'open') + (could[k] ? ', ' + letter + ' could be here' : '') + (P.notes[k] && !l ? ', notes ' + P.notes[k] : ''));
+      n.setAttribute('aria-label', 'Row ' + ((k / P.cols | 0) + 1) + ', column ' + (k % P.cols + 1) + ': ' + (l ? l + ' is here' : st === 'blocked' ? 'blocked' : st === 'outside' ? 'not part of the grid' : who ? 'ruled out by ' + who : P.crosses[k] ? 'crossed out' : 'open') + (could[k] ? ', ' + letter + ' could be here' : '') + (P.notes[k] && !l ? ', notes ' + P.notes[k] : '') + (task ? ', ' + TASK[task] + ' square' + (bar ? ', not for ' + letter : '') : ''));
     });
     document.querySelectorAll('.slot').forEach(function (b) {
       var h = P.hints[b.dataset.kind][b.dataset.n] || '', f = fixed[b.dataset.kind][b.dataset.n]; b.textContent = '';
@@ -514,7 +580,7 @@
     $('undo').disabled = !past.length; $('redo').disabled = !future.length;
     document.querySelectorAll('#modes button').forEach(function (b) { var on = b.dataset.mode === mode; b.className = on ? 'on' : ''; b.setAttribute('aria-pressed', on); });
     var left = P.letters.filter(function (l) { return P.placed[l] === undefined; }).length;
-    $('hint').textContent = joining ? 'Now tap the room to join to ' + roomName(room) + ', on the board or in the list. They do not need to touch.' : mode === 'place' && !left ? 'Everyone is placed.' + (P.cols !== P.rows ? ' ' + spare(P.cols, P.rows) : '') : HINT[mode === 'edit' && paint === 'room' ? 'room' : mode] + (mode === 'edit' && paint !== 'room' && Object.keys(unsure).length ? ' Orange squares are the ones the scan was least sure of.' : '');
+    $('hint').textContent = joining ? 'Now tap the room to join to ' + roomName(room) + ', on the board or in the list. They do not need to touch.' : mode === 'place' && !left ? 'Everyone is placed.' + (P.cols !== P.rows ? ' ' + spare(P.cols, P.rows) : '') : HINT[mode === 'edit' && (paint === 'room' || paint === 'task') ? paint : mode] + (mode === 'edit' && paint !== 'room' && paint !== 'task' && Object.keys(unsure).length ? ' Orange squares are the ones the scan was least sure of.' : '');
     $('tray').hidden = mode === 'cross' || mode === 'edit'; $('paints').hidden = mode !== 'edit';
     $('tray').textContent = '';
     var todo = el('div', 'todo'), done = el('div', 'gone'), head = el('div', 'head');
@@ -522,17 +588,55 @@
     if (left < P.letters.length) { done.appendChild(el('span', '', 'Placed')); $('tray').appendChild(done); }
     P.letters.forEach(function (l) {
       var b = el('button', l === letter ? 'on' : '', l); b.type = 'button'; b.setAttribute('aria-pressed', l === letter); b.setAttribute('aria-label', l + (P.placed[l] !== undefined ? ', placed' : ''));
+      var tk = taskOf(l); if (TASK[tk]) { b.appendChild(badge(tk)); b.setAttribute('aria-label', b.getAttribute('aria-label') + ', ' + TASK[tk]); }
       b.addEventListener('click', function () { letter = l; paintAll(); }); (P.placed[l] !== undefined ? done : todo).appendChild(b);
     });
     clueCard();
     $('paints').textContent = '';
-    PAINTS.forEach(function (q) { var b = el('button', q[0] === paint ? 'on' : '', q[1]); b.type = 'button'; b.setAttribute('aria-pressed', q[0] === paint); b.addEventListener('click', function () { paint = q[0]; joining = false; paintAll(); }); $('paints').appendChild(b); });
-    roomPanel(tint);
+    PAINTS.concat(P.stone ? [['task', 'Task squares']] : []).forEach(function (q) { var b = el('button', q[0] === paint ? 'on' : '', q[1]); b.type = 'button'; b.setAttribute('aria-pressed', q[0] === paint); b.addEventListener('click', function () { paint = q[0]; joining = false; paintAll(); }); $('paints').appendChild(b); });
+    taskPanel(); roomPanel(tint);
     $('straight').hidden = !P.picture || mode !== 'edit'; $('straight').textContent = P.bent ? 'Undo straighten' : 'Straighten picture';
     $('next2').hidden = left > 0 || mode === 'edit'; $('keep').hidden = !P.picture || mode !== 'edit';
     $('view').hidden = !P.picture; $('view').textContent = plain ? 'Picture view' : 'Plain view'; $('zoom').textContent = zoom > 1 ? 'Fit board' : 'Zoom in';
     if (!$('picker').hidden) picker();
   }
+  // Who has which task, and how many people have each. In Fix grid, the same place holds the kinds of task square to paint.
+  function taskPanel() {
+    var box = $('tasks'), T = P.tasks, edit = mode === 'edit'; box.textContent = ''; box.hidden = !P.stone || mode === 'cross' || (edit && paint !== 'task');
+    $('stoneToggle').hidden = !edit; $('stoneToggle').textContent = 'Stone Age tasks: ' + (P.stone ? 'on' : 'off'); $('stoneToggle').setAttribute('aria-pressed', !!P.stone); if (box.hidden) return;
+    function chip(row, t, name, on, fn) { var b = el('button', on ? 'on' : ''); b.type = 'button'; b.setAttribute('aria-pressed', on); if (TASK[t]) b.appendChild(badge(t)); b.appendChild(el('span', '', name)); b.addEventListener('click', fn); row.appendChild(b); }
+    var chips = el('div', 'chips');
+    if (edit) {
+      TASKS.forEach(function (q) { chip(chips, q[0], q[1], taskPaint === q[0], function () { taskPaint = q[0]; paintAll(); }); });
+      chip(chips, '', 'Not a task square', !taskPaint, function () { taskPaint = ''; paintAll(); }); box.appendChild(chips); return;
+    }
+    var used = TASKS.filter(function (q) { return T.count[q[0]] !== undefined || Object.keys(T.cells).some(function (k) { return T.cells[k] === q[0]; }); });
+    if (!used.length) { box.appendChild(el('p', 'tip', 'No task squares yet. Add them with Fix grid, Task squares.')); return; }
+    box.appendChild(el('h2', '', 'Task for ' + letter)); box.appendChild(chips);
+    chip(chips, '', 'Not known', !taskOf(letter), function () { giveTask(''); });
+    used.forEach(function (q) { chip(chips, q[0], q[1], taskOf(letter) === q[0], function () { giveTask(q[0]); }); });
+    chip(chips, '', 'No task', taskOf(letter) === 'none', function () { giveTask('none'); });
+    box.appendChild(el('h2', '', 'How many people have each task?'));
+    used.forEach(function (q) {
+      var t = q[0], n = T.count[t], have = holders(t), sq = Object.keys(T.cells).filter(function (k) { return T.cells[k] === t; }).length, row = el('div', 'count'), name = el('span', '', q[1]), step = el('div', 'step');
+      name.appendChild(el('small', '', (sq === 1 ? '1 square' : sq + ' squares') + (have.length ? ', ' + and(have) : ''))); row.appendChild(badge(t)); row.appendChild(name);
+      function by(d, sign, say) {
+        var b = el('button', '', sign); b.type = 'button'; b.setAttribute('aria-label', say + ' ' + q[1] + 's'); b.disabled = d < 0 ? n === undefined : n >= P.letters.length;
+        b.addEventListener('click', function () {
+          var to = n === undefined ? 1 : n + d; if (to >= 0 && to < have.length) return toast(and(have) + (have.length === 1 ? ' is already a ' + q[1] + '.' : ' are already ' + q[1] + 's.'));
+          change(function () { if (to < 0) delete T.count[t]; else T.count[t] = to; });
+        }); return b;
+      }
+      var o = el('output', '', n === undefined ? '?' : n); if (n === undefined) o.setAttribute('aria-label', 'not set'); step.appendChild(by(-1, '\u2212', 'Fewer')); step.appendChild(o); step.appendChild(by(1, '+', 'More')); row.appendChild(step); box.appendChild(row);
+    });
+  }
+  function giveTask(t) {
+    var on = P.placed[letter] !== undefined ? taskAt(P.placed[letter]) : '';
+    if (on && t !== on) return toast(letter + ' is on a ' + TASK[on] + ' square, so must be a ' + TASK[on] + '.');
+    var no = TASK[t] ? full(t, letter) : ''; if (no) return toast(no);
+    change(function () { if (t) P.tasks.who[letter] = t; else delete P.tasks.who[letter]; });
+  }
+  $('stoneToggle').addEventListener('click', function () { var on = !P.stone; change(function () { setStone(P, on); }); paint = on ? 'task' : paint === 'task' ? 'blocked' : paint; paintAll(); });
   document.querySelectorAll('#modes button').forEach(function (b) { b.addEventListener('click', function () { mode = b.dataset.mode; lit = -1; joining = false; paintAll(); }); });
 
   $('board').addEventListener('click', function (e) {
@@ -552,6 +656,8 @@
       if (here) return change(function () { delete P.placed[here]; letter = here; });
       var old = P.placed[letter]; delete P.placed[letter]; var who = taken(k); if (old !== undefined) P.placed[letter] = old;
       if (who) return toast('Ruled out by ' + who + ' in the same row or column.');
+      var no = barred(k, letter), me = letter, job = P.stone ? P.tasks.who[letter] : ''; if (no) return toast(no);
+      if (TASK[job] && taskAt(k) !== job) toast(me + ' is a ' + TASK[job] + ', but this is not a ' + TASK[job] + ' square. Undo takes it back.');
       change(function () {
         P.placed[letter] = k; delete P.crosses[k];
         // The row and column are settled, so guesses pencilled there go, and so do this letter's guesses anywhere else.
@@ -562,6 +668,7 @@
       var free = P.letters.filter(function (l) { return P.placed[l] === undefined; }); if (free.length) { letter = free[0]; paintAll(); }
     } else if (here || taken(k)) { toast(here ? here + ' is already here.' : 'That square is already ruled out.');
     } else if (mode === 'cross') change(function () { if (P.crosses[k]) delete P.crosses[k]; else P.crosses[k] = 1; });
+    else if ((P.notes[k] || '').indexOf(letter) < 0 && barred(k, letter)) toast(barred(k, letter));
     else change(function () { toggle(P.notes, k, letter); });
   });
   // Cross tool: drag over squares to cross (or clear) several in one go, undone as one step.
@@ -590,9 +697,10 @@
     change(function () {
       list.forEach(function (k) {
         if (paint === 'room') { if (P.cells[k] !== 'outside') P.rooms[k] = room; return; }
+        if (paint === 'task') { if (P.cells[k] === 'outside') return; if (taskPaint) { P.tasks.cells[k] = taskPaint; if (P.cells[k] === 'blocked') P.cells[k] = 'open'; } else delete P.tasks.cells[k]; return; }
         if (P.cells[k] === 'outside' && paint !== 'outside') P.rooms[k] = near(k);
         P.cells[k] = paint; if (paint === 'outside') P.rooms[k] = -1;
-        if (paint === 'blocked' || paint === 'outside') { P.letters.forEach(function (l) { if (P.placed[l] === k) delete P.placed[l]; }); delete P.crosses[k]; delete P.notes[k]; }
+        if (paint === 'blocked' || paint === 'outside') { P.letters.forEach(function (l) { if (P.placed[l] === k) delete P.placed[l]; }); delete P.crosses[k]; delete P.notes[k]; if (P.tasks) delete P.tasks.cells[k]; }
       });
       if (paint === 'room' || paint === 'outside' || state() !== before) P.walls = wallsFrom(P);
       if (paint === 'outside') gone = trim(P);
@@ -682,7 +790,7 @@
     im.src = p.picture;
   });
   $('zoom').addEventListener('click', function () { zoom = zoom > 1 ? 1 : 1.8; build(); paintAll(); });
-  $('clear').addEventListener('click', function () { ask('Clear all letters, notes and crosses? The grid itself stays, and Undo brings them back.', 'Clear').then(function (y) { if (y) change(function () { P.placed = {}; P.crosses = {}; P.notes = {}; P.hints = { c: {}, r: {} }; }); }); });
+  $('clear').addEventListener('click', function () { ask('Clear all letters, notes' + (P.stone ? ', crosses and who has which task' : ' and crosses') + '? The grid itself stays, and Undo brings them back.', 'Clear').then(function (y) { if (y) change(function () { P.placed = {}; P.crosses = {}; P.notes = {}; P.hints = { c: {}, r: {} }; if (P.tasks) P.tasks.who = {}; }); }); });
   $('letters').addEventListener('click', function () { $('picker').hidden = !$('picker').hidden; paintAll(); });
   function picker() {
     $('picker').textContent = '';
@@ -690,7 +798,7 @@
       var on = P.letters.indexOf(l) >= 0, b = el('button', on ? 'on' : '', l); b.type = 'button'; b.setAttribute('aria-pressed', on);
       b.addEventListener('click', function () {
         if (on && P.letters.length === 1) return;
-        change(function () { if (on) { P.letters.splice(P.letters.indexOf(l), 1); delete P.placed[l]; Object.keys(P.notes).forEach(function (k) { P.notes[k] = P.notes[k].replace(l, ''); if (!P.notes[k]) delete P.notes[k]; }); ['c', 'r'].forEach(function (z) { lines(z, l).forEach(function (n) { toggle(P.hints[z], n, l); }); }); if (letter === l) letter = P.letters[0]; } else { P.letters.push(l); P.letters.sort(); } });
+        change(function () { if (on) { P.letters.splice(P.letters.indexOf(l), 1); delete P.placed[l]; if (P.tasks) delete P.tasks.who[l]; Object.keys(P.notes).forEach(function (k) { P.notes[k] = P.notes[k].replace(l, ''); if (!P.notes[k]) delete P.notes[k]; }); ['c', 'r'].forEach(function (z) { lines(z, l).forEach(function (n) { toggle(P.hints[z], n, l); }); }); if (letter === l) letter = P.letters[0]; } else { P.letters.push(l); P.letters.sort(); } });
       });
       $('picker').appendChild(b);
     });
